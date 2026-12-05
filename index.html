@@ -271,6 +271,13 @@ input[type=range]{width:130px;accent-color:var(--blue)}
 .chk input{width:22px;height:22px;accent-color:var(--green)}
 
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+.picgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.opt.pic{justify-content:center;font-size:64px;line-height:1;padding:22px 6px;min-height:118px}
+.bigemoji{font-size:96px;text-align:center;margin:6px 0 22px;line-height:1.1}
+.errline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.opt.tokopt{font-size:19px;padding:10px 13px;border-radius:12px}
+.errline .pp{font-size:22px;font-weight:800}
+.tfbox{background:var(--soft);border-radius:14px;padding:14px 16px;font-weight:800;font-size:18px;margin-bottom:22px;line-height:1.4}
 </style>
 </head>
 <body>
@@ -2747,67 +2754,91 @@ function mkEx(it,type){
       for(const t of pool){if(extra.length>=want)break;if(low.has(t.toLowerCase()))continue;low.add(t.toLowerCase());extra.push(t);}
       e.bank=shuffle(e.tokens.concat(extra));break;}
     case 'fill':case 'listenFill':{const t=tok(it.de);const k=pickBlank(t);e.k=k;e.answer=t[k];e.options=fillOptions(t,k,it);break;}
+    default:if(EXTRA_MAKE[type]){const r=EXTRA_MAKE[type](e,it);if(!r)return mkEx(it,MAKE_FALLBACK[type]||'mcDeTr');}
   }
   return e;
 }
-function mkMatch(words){const ids=words.map(w=>w.id);return{type:'match',ids,left:shuffle(ids.slice()),right:shuffle(ids.slice())};}
-function wordType(it,o){
+function mkMatch(words){return mkPairs(words,'match');}
+function wordTypes(it,o){
   const hard=o.test||S.settings.hard;
-  const t=['mcDeTr','mcTrDe','listen','listen','listenMeaning','type'];
-  if(hard)t.push('type','dictation','listenMeaning');
+  const t=['mcDeTr','mcTrDe','listen','listenMeaning','type'];
+  if(hard)t.push('dictation');
   if(speakOK())t.push('speak');
   if(it.noun&&!it.plOnly)t.push('article');
+  if(EMOJI[it.id])t.push('picture');
+  if(hasExample(it))t.push('clozeWord');
+  if(ANT[it.id])t.push('opposite');
+  if(canOdd(it))t.push('oddOneOut');
   if(it.pl&&!it.plOnly&&(o.test||o.grammar))t.push('plural');
-  if(it.verb&&(o.test||o.grammar))t.push(hard?'conjType':'conj','conj');
-  if(it.verb&&o.perf)t.push('perfekt','perfekt');
-  return rnd(t);
+  if(it.verb&&(o.test||o.grammar))t.push(hard?'conjType':'conj');
+  if(it.verb&&o.perf)t.push('perfekt');
+  return t;
 }
-function sentType(o){
-  const t=['build','buildListen','buildListen','fill','listenFill','mcSentTr','listenMeaning'];
-  if(o.test||S.settings.hard)t.push('typeSent','dictation','dictation');
-  if(speakOK()){t.push('speak','speak');if(o.test||S.settings.hard)t.push('speakListen');}
-  return rnd(t);
+function sentTypes(it,o){
+  const t=['build','buildListen','fill','listenFill','mcSentTr','listenMeaning','trueFalse'];
+  if(canCorrupt(it))t.push('pickSentence','findError');
+  if(o.test||S.settings.hard)t.push('typeSent','dictation');
+  if(speakOK()){t.push('speak');if(o.test||S.settings.hard)t.push('speakListen');}
+  return t;
 }
-function exFor(it,o={}){
-  if(it.kind==='d')return mkEx(it,(o.test||S.settings.hard)&&Math.random()<.45?'drillType':'drill');
-  if(it.kind==='w')return mkEx(it,wordType(it,o));
-  return mkEx(it,sentType(o));
+function exFor(it,o={},usage,last){
+  usage=usage||{};let t;
+  if(it.kind==='d')t=pickType(['drill','drillListen'].concat(o.test||S.settings.hard?['drillType']:[]),usage,last);
+  else t=pickType(it.kind==='w'?wordTypes(it,o):sentTypes(it,o),usage,last);
+  const e=mkEx(it,t);usage[e.type]=(usage[e.type]||0)+1;return e;
 }
+/* Bir öğe listesinden çeşitli bir tur kur (pratik modları için) */
+function variedSession(items,o={}){const usage={};const q=[];items.forEach(it=>q.push(exFor(it,o,usage,q[q.length-1]&&q[q.length-1].type)));return spread(q);}
 /* Kota: her derste yeterince dinleme ve konuşma olsun (Duolingo gibi) */
-function enforceQuota(list,minListen,minSpeak,o={}){
+function enforceQuota(list,minListen,minSpeak,o={},usage={}){
   const cnt=set=>list.filter(e=>set.has(e.type)).length;
-  const free=()=>shuffle(list.map((e,i)=>i).filter(i=>{const e=list[i];return e.type!=='match'&&!LISTEN_SET.has(e.type)&&!SPEAK_SET.has(e.type)&&ITEM[e.id]&&ITEM[e.id].kind!=='d'&&!/conj|perfekt|plural|article/.test(e.type);}));
-  if(speakOK()){let need=minSpeak-cnt(SPEAK_SET);for(const i of free()){if(need<=0)break;const it=ITEM[list[i].id];list[i]=mkEx(it,it.kind==='s'&&(o.test||S.settings.hard)&&Math.random()<.4?'speakListen':'speak');need--;}}
-  let need=minListen-cnt(LISTEN_SET);
-  for(const i of free()){if(need<=0)break;const it=ITEM[list[i].id];list[i]=mkEx(it,it.kind==='w'?rnd(['listen','listenMeaning','listen']):rnd(['buildListen','listenFill','listenMeaning',(o.test||S.settings.hard)?'dictation':'buildListen']));need--;}
+  const free=()=>shuffle(list.map((e,i)=>i).filter(i=>{const e=list[i];return FAMILY[e.type]!=='M'&&!LISTEN_SET.has(e.type)&&!SPEAK_SET.has(e.type)&&ITEM[e.id]&&ITEM[e.id].kind!=='d'&&(usage[e.type]||0)>1;})).concat(shuffle(list.map((e,i)=>i).filter(i=>{const e=list[i];return FAMILY[e.type]==='R'&&!LISTEN_SET.has(e.type)&&ITEM[e.id];})));
+  const swap=(i,t)=>{const old=list[i];usage[old.type]=Math.max(0,(usage[old.type]||1)-1);list[i]=mkEx(ITEM[old.id],t);usage[list[i].type]=(usage[list[i].type]||0)+1;};
+  if(speakOK()){let need=minSpeak-cnt(SPEAK_SET);const done=new Set();for(const i of free()){if(need<=0)break;if(done.has(i))continue;done.add(i);const it=ITEM[list[i].id];swap(i,pickType(it.kind==='s'&&(o.test||S.settings.hard)?['speak','speakListen']:['speak'],usage));need--;}}
+  let need=minListen-cnt(LISTEN_SET);const done=new Set();
+  for(const i of free()){if(need<=0)break;if(done.has(i)||LISTEN_SET.has(list[i].type)||SPEAK_SET.has(list[i].type))continue;done.add(i);const it=ITEM[list[i].id];
+    swap(i,pickType(it.kind==='w'?['listen','listenMeaning']:['buildListen','listenFill','listenMeaning'].concat(o.test||S.settings.hard?['dictation']:[]),usage));need--;}
   return list;
 }
 function buildSession(ids,o={}){
-  const n=o.n||12;const items=ids.map(id=>ITEM[id]).filter(Boolean);const words=items.filter(i=>i.kind==='w');
+  const n=o.n||12,usage={};const items=ids.map(id=>ITEM[id]).filter(Boolean);const words=items.filter(i=>i.kind==='w');
   const head=[];
   if(o.intro!==false){
-    for(const w of words){if(!S.srs[w.id]&&head.length<20){head.push({type:'intro',id:w.id});head.push(mkEx(w,rnd(['listen','listen','listenMeaning','mcTrDe','mcDeTr'])));}}
-    for(const s of items.filter(i=>i.kind==='s')){if(!S.srs[s.id]&&head.length<12)head.push(mkEx(s,rnd(['mcSentTr','listenMeaning'])));}
+    const nw=words.filter(w=>!S.srs[w.id]).slice(0,10);
+    for(let c=0;c<nw.length;c+=3){const chunk=nw.slice(c,c+3);
+      chunk.forEach(w=>{head.push({type:'intro',id:w.id});
+        const cands=['listen','listenMeaning','mcTrDe','mcDeTr'].concat(EMOJI[w.id]?['picture','picture']:[],hasExample(w)?['clozeWord']:[],speakOK()&&!(usage.speak>=1)?['speak']:[]);
+        const t=pickType(cands,usage,head.length>1?head[head.length-2].type:null);usage[t]=(usage[t]||0)+1;head.push(mkEx(w,t));});
+      const known=words.filter(x=>!chunk.includes(x)&&(S.srs[x.id]||nw.indexOf(x)<c));
+      if(chunk.length>=2&&chunk.length+known.length>=4){const t=pickType(['match','listenMatch'],usage);usage[t]=(usage[t]||0)+1;head.push(mkPairs(chunk.concat(pick(known,Math.min(5-chunk.length,known.length))),t));}
+    }
+    for(const s of shuffle(items.filter(i=>i.kind==='s'&&!S.srs[i.id])).slice(0,4)){const t=pickType(['mcSentTr','listenMeaning','trueFalse','build','buildListen'].concat(canCorrupt(s)?['pickSentence']:[]),usage,head.length?head[head.length-1].type:null);usage[t]=(usage[t]||0)+1;head.push(mkEx(s,t));}
   }
   const body=[];const mp=(o.matchPool||words.map(w=>w.id)).map(id=>ITEM[id]);
-  if(mp.length>=4&&o.match!==false)body.push(mkMatch(pick(mp,5)));
-  const need=Math.max(n-Math.round(head.length/2),6);let order=shuffle(items.slice()),i=0;
-  while(body.length<need){if(i>=order.length){order=shuffle(items.slice());i=0;}body.push(exFor(order[i++],o));}
+  if(mp.length>=4&&o.match!==false&&!head.some(e=>FAMILY[e.type]==='M')){const t=pickType(['match','listenMatch'],usage);usage[t]=(usage[t]||0)+1;body.push(mkPairs(pick(mp,5),t));}
+  if(o.dialogue&&DIALOG.some(d=>d.u<=o.u)){const k=o.test?1:2;for(let j=0;j<k;j++){const d=mkDialog(o.u);if(d){body.push(d);usage.dialogueReply=(usage.dialogueReply||0)+1;}}}
+  const need=Math.max(n-Math.round(head.filter(e=>e.type!=='intro').length/2),7);let order=shuffle(items.slice()),i=0;
+  while(body.length<need){if(i>=order.length){order=shuffle(items.slice());i=0;}body.push(exFor(order[i++],o,usage,body.length?body[body.length-1].type:null));}
   const sentHeavy=items.some(x=>x.kind==='s');
-  enforceQuota(body,o.test?5:4,o.test?3:sentHeavy?4:3,o);
-  return head.concat(shuffle(body));
+  const hs=head.filter(e=>SPEAK_SET.has(e.type)).length,hl=head.filter(e=>LISTEN_SET.has(e.type)).length;
+  enforceQuota(body,Math.max(2,(o.test?5:4)-hl),Math.max(o.test?2:1,(o.test?3:sentHeavy?3:2)-hs),o,usage);
+  return head.concat(spread(shuffle(body)));
 }
 function grammarSession(n){
-  const items=n.ids.map(id=>ITEM[id]);const d=items.filter(x=>x.kind==='d'),v=items.filter(x=>x.verb),no=items.filter(x=>x.noun&&!x.verb);
-  const q=d.map(x=>mkEx(x,'drill'));
-  pick(v,3).forEach(x=>q.push(mkEx(x,'conj')));
-  pick(no.filter(x=>!x.plOnly),2).forEach(x=>q.push(mkEx(x,'article')));
-  pick(no.filter(x=>x.pl&&!x.plOnly),2).forEach(x=>q.push(mkEx(x,'plural')));
-  if(UNITS[n.u].id>='u22')pick(VLIST.filter(x=>ITEM['w:'+x.inf]&&S.srs['w:'+x.inf]),3).forEach(x=>q.push(mkEx({id:'w:'+x.inf,inf:x.inf,u:n.u},'perfekt')));
+  const items=n.ids.map(id=>ITEM[id]);const d=items.filter(x=>x.kind==='d'),v=items.filter(x=>x.verb),no=items.filter(x=>x.noun&&!x.verb&&!x.plOnly);
+  const usage={};const q=[];
+  const add=(it,t)=>{const e=mkEx(it,t);usage[e.type]=(usage[e.type]||0)+1;q.push(e);};
+  shuffle(d.slice()).slice(0,6).forEach((x,i)=>add(x,i%3===2?'drillListen':'drill'));
+  pick(v,2).forEach(x=>add(x,'conj'));
+  pick(no,1).forEach(x=>add(x,'article'));
+  pick(no.filter(x=>x.pl),1).forEach(x=>add(x,'plural'));
+  pick(v.concat(no).filter(hasExample),2).forEach(x=>add(x,'clozeWord'));
+  if(UNITS[n.u].id>='u22')pick(VLIST.filter(x=>ITEM['w:'+x.inf]&&S.srs['w:'+x.inf]),2).forEach(x=>add({id:'w:'+x.inf,inf:x.inf,u:n.u},'perfekt'));
   const sents=UITEMS[n.u].filter(x=>x.kind==='s');
-  pick(sents,2).forEach(x=>q.push(mkEx(x,'listenFill')));
-  if(speakOK())pick(sents,2).forEach(x=>q.push(mkEx(x,'speak')));
-  return shuffle(q);
+  pick(sents.filter(canCorrupt),2).forEach((x,i)=>add(x,i?'findError':'pickSentence'));
+  pick(sents,1).forEach(x=>add(x,'listenFill'));
+  if(speakOK())pick(sents,1).forEach(x=>add(x,'speak'));
+  return spread(shuffle(q));
 }
 
 /* ===================== Ders motoru ===================== */
@@ -2818,9 +2849,9 @@ function startNode(key){
   let q,o={};
   if(n.type==='words')q=buildSession(n.ids,{n:12});
   else if(n.type==='grammar')q=grammarSession(n);
-  else if(n.type==='sents')q=buildSession(n.ids,{n:12,matchPool:n.matchPool});
-  else if(n.type==='test'){o={test:true};q=buildSession(n.ids,{test:true,n:18,intro:false,perf:Un.id>='u22'});}
-  else if(n.type==='check'){q=pick(n.ids.map(id=>ITEM[id]),22).map(it=>exFor(it,{test:true}));}
+  else if(n.type==='sents')q=buildSession(n.ids,{n:13,matchPool:n.matchPool,dialogue:true,u:n.u});
+  else if(n.type==='test'){o={test:true};q=buildSession(n.ids,{test:true,n:18,intro:false,perf:Un.id>='u22',dialogue:true,u:n.u});}
+  else if(n.type==='check'){q=variedSession(pick(n.ids.map(id=>ITEM[id]),22),{test:true});}
   begin({kind:'node',key,node:n,test:n.type==='test'||n.type==='check',queue:q});
 }
 function begin(o){
@@ -2838,7 +2869,7 @@ function nextEx(){
   if(!L.queue.length){if(L.refill){L.queue=L.refill();}else return finish();}
   L.cur=L.queue.shift();L.ans=null;L.checked=false;L.tries=0;
   if(L.cur.type==='build'||L.cur.type==='buildListen')L.ans=[];
-  if(L.cur.type==='match')L.m={sl:null,sr:null,gone:new Set(),err:0};
+  if(L.cur.type==='match'||L.cur.type==='listenMatch')L.m={sl:null,sr:null,gone:new Set(),err:0};
   renderLesson();
   const e=L.cur;const it=ITEM[e.id];const txt=e.say||(it&&it.de);
   const always=['listen','listenMeaning','listenFill','speakListen','buildListen','dictation','numListen','priceListen','timeListen','dateListen','yearListen'].includes(e.type);
@@ -2868,7 +2899,7 @@ function renderLesson(){
     case 'mcTrDe':b=`<div class="qtitle">Almancası hangisi?</div><div class="prompt"><div class="bubble">${esc(it.tr)}</div></div>${opts(e.options,1)}`;break;
     case 'listen':b=`<div class="qtitle">Duyduğunu seç</div>${listenRow}${opts(e.options,1)}${cantListen}`;break;
     case 'listenMeaning':b=`<div class="qtitle">Ne dedi?</div>${listenRow}${opts(e.options)}${cantListen}`;break;
-    case 'listenFill':{const t=tok(it.de);const p=(it.de.match(/[.!?]$/)||[''])[0];b=`<div class="qtitle">Dinle ve eksik kelimeyi seç</div>${listenRow}<div class="bubble" style="margin-bottom:20px">${t.map((w,i)=>i===e.k?'<span class="blank" id="blank">&nbsp;</span>':esc(w)).join(' ')}${p}</div>${opts(e.options,1)}${cantListen}`;break;}
+    case 'listenFill':{const t=tok(it.de);b=`<div class="qtitle">Dinle ve eksik kelimeyi seç</div>${listenRow}<div class="bubble" style="margin-bottom:20px">${blankHTML(it.de,t,e.k)}</div>${opts(e.options,1)}${cantListen}`;break;}
     case 'mcSentTr':b=`<div class="qtitle">Doğru çeviriyi seç</div><div class="prompt">${spk(e.id)}<div class="bubble">${gl(it.de)}</div></div>${opts(e.options)}`;break;
     case 'article':b=`<div class="qtitle">Doğru artikeli seç</div><div class="bignoun">${esc(it.bare)}</div><div class="bigtr">${esc(it.tr)}</div><div class="art3">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i})"><span class="a-${o}">${o}</span></button>`).join('')}</div>`;break;
     case 'plural':b=`<div class="qtitle">Çoğulu hangisi?</div><div class="bignoun">${artHTML(it)}</div><div class="bigtr">${esc(it.tr)}</div>${opts(e.options,1)}`;break;
@@ -2877,15 +2908,15 @@ function renderLesson(){
     case 'perfekt':{const v=VERBS[e.v];b=`<div class="qtitle">Perfekt hâli hangisi?</div><div class="bignoun">${esc(v.inf)}</div><div class="bigtr">${esc(v.tr)} · "er/sie …"</div>${opts(e.options,1)}`;break;}
     case 'drill':b=`<div class="qtitle">Boşluğu doldur</div><div class="bubble" style="margin-bottom:8px">${esc(it.q).replace('___','<span class="blank" id="blank">&nbsp;</span>')}</div>${it.hint?`<div class="muted" style="font-weight:700;margin-bottom:20px">💡 ${esc(it.hint)}</div>`:'<div style="height:16px"></div>'}${opts(e.options,1,'grid2o')}`;break;
     case 'drillType':b=`<div class="qtitle">Boşluğa ne gelir?</div><div class="bubble" style="margin-bottom:8px">${esc(it.q).replace('___','<span class="blank">?</span>')}</div>${it.hint?`<div class="muted" style="font-weight:700;margin-bottom:14px">💡 ${esc(it.hint)}</div>`:''}${typeBox('Eksik kelimeyi yaz…')}`;break;
-    case 'fill':{const t=tok(it.de);const p=(it.de.match(/[.!?]$/)||[''])[0];b=`<div class="qtitle">Boşluğu doldur</div><div class="bubble" style="margin-bottom:8px">${t.map((w,i)=>i===e.k?'<span class="blank" id="blank">&nbsp;</span>':esc(w)).join(' ')}${p}</div><div class="muted" style="font-weight:700;margin-bottom:20px">${esc(it.tr)}</div>${opts(e.options,1)}`;break;}
+    case 'fill':{const t=tok(it.de);b=`<div class="qtitle">Boşluğu doldur</div><div class="bubble" style="margin-bottom:8px">${blankHTML(it.de,t,e.k)}</div><div class="muted" style="font-weight:700;margin-bottom:20px">${esc(it.tr)}</div>${opts(e.options,1)}`;break;}
     case 'type':b=`<div class="qtitle">Almanca yaz</div><div class="prompt"><div class="bubble">${esc(it.tr)}</div></div>${typeBox(it.noun&&!it.plOnly?'Artikeliyle yaz (der / die / das …)':'Almanca yaz…')}`;break;
     case 'typeSent':b=`<div class="qtitle">Bu cümleyi Almanca yaz</div><div class="prompt"><div class="bubble">${esc(it.tr)}</div></div>${typeBox('Almanca yaz…')}`;break;
     case 'dictation':b=`<div class="qtitle">Duyduğunu yaz</div>${listenRow}${typeBox('Almanca yaz…')}${cantListen}`;break;
     case 'build':case 'buildListen':
       b=`<div class="qtitle">${e.type==='build'?'Bu cümleyi çevir':'Duyduğunu diz'}</div>${e.type==='build'?`<div class="prompt"><div class="bubble">${esc(it.tr)}</div></div>`:listenRow}<div class="ansline" id="ansline"></div><div class="bank" id="bank"></div>${e.type==='buildListen'?cantListen:''}`;break;
-    case 'match':
-      b=`<div class="qtitle">Eşleştir</div><div class="match">${e.left.map((id,i)=>`<button class="opt" id="ml${i}" onclick="tapM('l',${i})">${artHTML(ITEM[id])}</button><button class="opt" id="mr${i}" onclick="tapM('r',${i})">${esc(ITEM[e.right[i]].tr)}</button>`).join('')}</div>`;
-      foot=`<div class="muted" style="text-align:center;font-weight:800;padding:14px">Bir Almanca, bir Türkçe kelimeye dokun</div>`;break;
+    case 'match':case 'listenMatch':
+      b=`<div class="qtitle">${e.type==='match'?'Eşleştir':'Dinle ve eşleştir'}</div><div class="match">${e.left.map((id,i)=>`<button class="opt" id="ml${i}" onclick="tapM('l',${i})">${e.type==='match'?artHTML(ITEM[id]):'🔊 '+(i+1)}</button><button class="opt" id="mr${i}" onclick="tapM('r',${i})">${esc(ITEM[e.right[i]].tr)}</button>`).join('')}</div>`;
+      foot=`<div class="muted" style="text-align:center;font-weight:800;padding:14px">${e.type==='match'?'Bir Almanca, bir Türkçe kelimeye dokun':'Sese dokun, dinle, anlamıyla eşleştir'}</div>`;break;
     case 'speak':case 'speakListen':
       b=`<div class="qtitle">${e.type==='speak'?'Sesli söyle':'Dinle ve tekrar et'}</div>${e.type==='speak'?`<div class="prompt">${spk(e.id)}<div class="bubble">${it.kind==='w'?artHTML(it):gl(it.de)}</div></div><div class="muted" style="font-weight:700;margin:-8px 0 14px">${esc(it.tr)}</div>`:listenRow}<button class="mic" id="mic" onclick="micTap()">🎤</button><div class="heard" id="heard">${micHint()}</div><div id="recbox"></div>`;
       foot=`<button class="btn ghost" onclick="cantSpeak()">🔇 Şu an konuşamıyorum</button>`;break;
@@ -2949,7 +2980,7 @@ function check(){
   resolve(ok,note,given);
 }
 function answerHTML(e,it,ok){
-  if(e.type==='match')return '';
+  if(FAMILY[e.type]==='M')return '';
   if(EXTRA_ANSWER[e.type])return EXTRA_ANSWER[e.type](e,ok);
   if(e.type==='conj'||e.type==='conjType'){const v=VERBS[e.v];return `<div class="ans"><button onclick="speak(${jsq(e.pron+' '+e.answer).replace(/'/g,'&#39;')})">🔊</button><span>${ok?'':'Doğrusu: '}${esc(e.pron)} ${esc(e.answer)}</span></div><div class="tr">${esc(v.inf)} · ${esc(v.tr)}</div>`;}
   if(e.type==='perfekt'){const v=VERBS[e.v];return `<div class="ans"><button onclick="speak('er ${esc(v.perf)}')">🔊</button><span>${ok?'':'Doğrusu: '}er ${esc(v.perf)}</span></div><div class="tr">${esc(v.tr)}</div>`;}
@@ -2959,19 +2990,19 @@ function answerHTML(e,it,ok){
   return `<div class="ans"><button onclick="sayId(${jsq(e.id)})">🔊</button><span>${ok?'':'Doğrusu: '}${it.noun?artHTML(it):esc(it.de)}</span></div><div class="tr">${esc(it.tr)}</div>`;
 }
 function resolve(ok,note,given){
-  if(!L||L.checked&&L.cur.type!=='match')return;L.checked=true;const e=L.cur,it=ITEM[e.id];
+  if(!L||L.checked&&FAMILY[L.cur.type]!=='M')return;L.checked=true;const e=L.cur,it=ITEM[e.id];
   (e.ids||[e.id]).forEach(id=>{if(ITEM[id])grade(id,ok,e.type);});
   if(!e.ids&&!ITEM[e.id]){const a=S.acc[e.type]||(S.acc[e.type]={ok:0,n:0});a.n++;if(ok)a.ok++;}
   beep(ok);
   if(ok){L.done++;L.combo++;L.maxCombo=Math.max(L.maxCombo,L.combo);if(!e.retry)L.ok++;}
   else{L.combo=0;L.bad++;L.missed.add(e.id);if(ITEM[e.id])logMistake(e.id,e.type,given);
-    if(!L.timed&&!L.noRetry){const re=e.regen?e.regen():mkEx(it,e.type==='match'?'mcDeTr':e.type);re.retry=true;L.queue.push(re);}}
+    if(!L.timed&&!L.noRetry&&(it||e.regen)){const re=e.regen?e.regen():mkEx(it,FAMILY[e.type]==='M'?'mcDeTr':e.type);re.retry=true;L.queue.push(re);}}
   save();
   const f=$('#foot');f.className='lfoot '+(ok?'ok':'bad');
   f.innerHTML=`<div class="fb"><h4>${ok?'✅ '+rnd(PRAISE):'❌ Olmadı'}</h4>${it||EXTRA_ANSWER[e.type]||/^(conj|conjType|perfekt)$/.test(e.type)?answerHTML(e,it,ok):''}${note?`<div class="note">${note}</div>`:''}</div><button class="btn ${ok?'':'red'}" id="nxt" onclick="nextEx()">Devam</button>`;
   const bar=$('.bar i');if(bar&&!L.timed)bar.style.transform='scaleX('+(L.done/L.total).toFixed(3)+')';
   const c=$('.combo');if(c)c.textContent=L.combo>=3?'🔥'+L.combo:'';
-  if(it&&e.type!=='match'&&!SPEAK_SET.has(e.type)&&(S.settings.autoplay||!ok)&&(it.kind==='s'||it.kind==='d'))setTimeout(()=>speak(it.de),200);
+  if(it&&FAMILY[e.type]!=='M'&&!SPEAK_SET.has(e.type)&&(S.settings.autoplay||!ok)&&(it.kind==='s'||it.kind==='d'))setTimeout(()=>speak(it.de),200);
   else if(e.type==='article'||e.type==='plural')setTimeout(()=>speak(e.type==='plural'?e.answer:it.de),150);
   if(L.timed){setTimeout(()=>{if(L&&L.cur===e)nextEx();},ok?450:1300);}
 }
@@ -3067,6 +3098,190 @@ function micTestRun(){
   try{r.start();}catch(e){lg.textContent='Başlatılamadı: '+e.message;}
 }
 
+/* ---- js/03b_variety.js ---- */
+/* ===================== Çeşitlilik: yeni alıştırma türleri ve sıralama planlayıcısı ===================== */
+
+/* --- Resimli kelimeler (emoji) --- */
+const EMOJI_SRC=`Hallo=👋;danke=🙏;ja=👍;nein=👎;müde=😴;Guten Morgen=🌅;
+null=0️⃣;eins=1️⃣;zwei=2️⃣;drei=3️⃣;vier=4️⃣;fünf=5️⃣;sechs=6️⃣;sieben=7️⃣;acht=8️⃣;neun=9️⃣;zehn=🔟;
+die Türkei=🇹🇷;Deutschland=🇩🇪;Österreich=🇦🇹;die Schweiz=🇨🇭;Italien=🇮🇹;Spanien=🇪🇸;Frankreich=🇫🇷;die Welt=🌍;die Stadt=🏙️;
+die Familie=👨‍👩‍👧;die Mutter=🤱;der Vater=👨‍🍼;der Bruder=👦;die Schwester=👧;das Baby=👶;der Opa=👴;die Oma=👵;der Hund=🐕;die Katze=🐈;das Kind=🧒;der Mann=👨;die Frau=👩;
+der Lehrer=👨‍🏫;die Lehrerin=👩‍🏫;der Arzt=👨‍⚕️;die Ärztin=👩‍⚕️;der Koch=👨‍🍳;der Computer=💻;das Büro=🏢;die Bank=🏦;der Server=🖥️;die Pause=⏸️;
+die Schule=🏫;die Universität=🎓;das Buch=📖;das Heft=📓;der Kuli=🖊️;der Bleistift=✏️;das Papier=📄;die Frage=❓;die Prüfung=📝;
+das Wasser=💧;der Kaffee=☕;der Tee=🍵;die Milch=🥛;das Brot=🍞;das Brötchen=🥯;der Käse=🧀;die Butter=🧈;das Ei=🥚;der Apfel=🍎;die Banane=🍌;die Tomate=🍅;die Kartoffel=🥔;der Reis=🍚;die Nudel=🍝;das Fleisch=🥩;das Hähnchen=🍗;der Fisch=🐟;das Gemüse=🥦;das Obst=🍇;der Saft=🧃;der Zucker=🍬;das Salz=🧂;das Frühstück=🍳;
+das Restaurant=🍽️;die Rechnung=🧾;die Flasche=🍾;die Suppe=🍲;der Salat=🥗;der Kuchen=🍰;das Eis=🍦;die Pizza=🍕;das Bier=🍺;der Wein=🍷;der Kellner=🤵;
+der Supermarkt=🛒;der Markt=🧺;das Geld=💶;die Dose=🥫;die Tüte=🛍️;die Karte=💳;
+der Wecker=⏰;die Uhr=⌚;die Nacht=🌙;der Abend=🌆;der Termin=📅;
+das Haus=🏠;das Bad=🛁;das Bett=🛏️;der Stuhl=🪑;das Sofa=🛋️;die Lampe=💡;das Fenster=🪟;die Tür=🚪;
+der Bahnhof=🚉;die Apotheke=💊;die Post=📮;das Krankenhaus=🏥;die Bibliothek=📚;das Museum=🏛️;das Kino=🎬;der Park=🌳;die Kirche=⛪;die Moschee=🕌;die Ampel=🚦;
+der Bus=🚌;die U-Bahn=🚇;die Straßenbahn=🚋;der Zug=🚆;das Auto=🚗;das Fahrrad=🚲;das Taxi=🚕;das Flugzeug=✈️;der Flughafen=🛫;die Fahrkarte=🎫;
+der Fußball=⚽;die Musik=🎵;die Gitarre=🎸;der Film=🎞️;das Videospiel=🎮;das Fitnessstudio=🏋️;das Konzert=🎤;schwimmen=🏊;tanzen=💃;malen=🎨;wandern=🥾;fotografieren=📷;joggen=🏃;
+das Hemd=👔;das T-Shirt=👕;die Hose=👖;das Kleid=👗;die Jacke=🧥;der Schuh=👟;die Mütze=🧢;die Tasche=👜;rot=🟥;blau=🟦;gelb=🟨;grün=🟩;schwarz=⬛;weiß=⬜;braun=🟫;
+die Sonne=☀️;der Regen=🌧️;der Schnee=❄️;der Wind=💨;die Wolke=☁️;das Gewitter=⛈️;der Regenschirm=☂️;der Winter=⛄;der Herbst=🍂;der Frühling=🌷;
+das Auge=👁️;das Ohr=👂;die Nase=👃;der Mund=👄;der Zahn=🦷;der Arm=💪;die Hand=✋;das Bein=🦵;der Fuß=🦶;das Fieber=🤒;
+der Geburtstag=🎂;das Geschenk=🎁;die Party=🥳;die Kerze=🕯️;die Blume=🌸;die Hochzeit=💒;Weihnachten=🎄;
+das Handy=📱;das Telefon=☎️;die E-Mail=📧;der Brief=✉️;das Passwort=🔑;
+das Hotel=🏨;der Schlüssel=🗝️;der Koffer=🧳;der Pass=🛂;das Meer=🌊;der Strand=🏖️;der Berg=⛰️;der See=🏞️;
+der Ausweis=🪪;die Unterschrift=✍️`;
+const EMOJI={};EMOJI_SRC.split(';').map(p=>p.trim()).filter(Boolean).forEach(p=>{const i=p.indexOf('=');const id='w:'+p.slice(0,i);if(ITEM[id])EMOJI[id]=p.slice(i+1);});
+
+/* --- Zıt anlamlılar / çiftler --- */
+const ANT_SRC='groß-klein;alt-jung;teuer-billig;links-rechts;warm-kalt;früh-spät;nah-weit;laut-ruhig;hell-dunkel;leicht-schwer;kurz-lang;richtig-falsch;gesund-krank;ja-nein;gut-schlecht;interessant-langweilig;viel-wenig;nass-trocken;immer-nie;männlich-weiblich;ledig-verheiratet;hier-dort;morgen-gestern;einsteigen-aussteigen;abfahren-ankommen;fragen-antworten;die Abfahrt-die Ankunft;die Frage-die Antwort;der Sommer-der Winter;der Tag-die Nacht;der Mann-die Frau;der Sohn-die Tochter;der Bruder-die Schwester;der Vater-die Mutter;der Opa-die Oma;der Frühling-der Herbst;heiß-kühl';
+const ANT={};ANT_SRC.split(';').forEach(p=>{const [a,b]=p.split('-');const A='w:'+a,B='w:'+b;if(ITEM[A]&&ITEM[B]){ANT[A]=B;ANT[B]=A;}});
+
+/* --- Örnek cümle dizini: her kelime hangi cümlelerde geçiyor? --- */
+const TEXTS=[];
+SENTS.forEach(s=>TEXTS.push({de:s.de,tr:s.tr,u:s.u}));
+UNITS.forEach(Un=>Un.story.parsed.forEach(x=>{if(x.who)TEXTS.push({de:x.de,tr:x.tr,u:Un.idx});}));
+const EXAMPLES={};
+TEXTS.forEach((t,ti)=>{const T=tok(t.de);if(T.length<3||T.length>12)return;T.forEach((w,i)=>{const id=LEX[w.toLowerCase()];if(id&&id.startsWith('w:')&&ITEM[id]&&!ITEM[id].de.includes(' ')||id&&ITEM[id]&&ITEM[id].noun){(EXAMPLES[id]=EXAMPLES[id]||[]).push({ti,i});}});});
+const hasExample=it=>!!(EXAMPLES[it.id]&&EXAMPLES[it.id].length);
+
+/* --- Yakın öğeler (zor çeldirici havuzu) --- */
+function nearItems(it,n,filter){
+  const near=ALL.filter(x=>x.kind===it.kind&&x.id!==it.id&&(!filter||filter(x)));
+  return near.map(x=>[likeness(x,it),x]).sort((a,b)=>b[0]-a[0]).slice(0,n+3).map(p=>p[1]).sort(()=>Math.random()-.5).slice(0,n);
+}
+const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
+const uniqLower=(arr,ex=[])=>{const seen=new Set(ex.map(x=>x.toLowerCase()));return arr.filter(x=>{const k=x.toLowerCase();if(seen.has(k))return false;seen.add(k);return true;});};
+
+/* --- Cümle bozma: "doğru cümleyi seç" ve "hatayı bul" için --- */
+const CORRUPT_FAMS=[['der','die','das','den','dem'],['ein','eine','einen','einem','einer'],['kein','keine','keinen','keinem','keiner'],['mein','meine','meinen','meinem','meiner'],['dein','deine','deinen','deinem','deiner'],['Ihr','Ihre','Ihren','Ihrem'],['mir','mich'],['dir','dich'],['im','ins'],['am','ans'],['zum','zur'],['bin','bist','ist','sind','seid'],['habe','hast','hat','haben','habt']];
+const CF={};CORRUPT_FAMS.forEach(f=>f.forEach(w=>{CF[w.toLowerCase()]=f;}));
+function corruptOptions(T,i){
+  const w=T[i],k=w.toLowerCase();const low=T.map(x=>x.toLowerCase());
+  if(low.includes('sie')&&!CF[k])return [];
+  let c=[];
+  const nextNoun=(()=>{const id=LEX[(T[i+1]||'').toLowerCase()];return !!(id&&ITEM[id]&&ITEM[id].noun);})();
+  const detFam=CF[k]&&/^(der|ein|kein|mein|dein|ihr)$/i.test(CF[k][0]);
+  if(detFam&&!nextNoun)return [];
+  if(CF[k])c=CF[k].filter(x=>x.toLowerCase()!==k);
+  else{const id=LEX[k];const v=id&&VERBS[id.replace(/^[wv]:/,'')];
+    if(v&&!low.includes('wir')&&!low.includes('sie')){const fi=v.forms.findIndex(f=>f.split(' ')[0].toLowerCase()===k);if(fi>=0)c=v.forms.map(f=>f.split(' ')[0]).filter((f,j)=>f.toLowerCase()!==k&&!(fi===3&&j===5)&&!(fi===5&&j===3)&&!(fi===1&&f===v.forms[1].split(' ')[0]));}}
+  /* "die Kuchen" gibi çoğulu tekiliyle aynı olan isimlerde "die" doğru olabilir: atla */
+  const nx=LEX[(T[i+1]||'').toLowerCase()];const nIt=nx&&ITEM[nx];
+  if(nIt&&nIt.noun&&nIt.pl===nIt.bare)c=c.filter(x=>x.toLowerCase()!=='die');
+  return c.map(x=>i===0?cap(x):x);
+}
+function corrupt(de,avoid=new Set()){
+  const T=tok(de);const idx=shuffle(T.map((_,i)=>i)).filter(i=>!avoid.has(i));
+  for(const i of idx){const c=corruptOptions(T,i);if(!c.length)continue;const w=rnd(c);const T2=T.slice();T2[i]=w;return{T:T2,i,wrong:w,right:T[i]};}
+  /* fiil sona kaçırma: "Ich in Istanbul wohne." */
+  if(T.length>=4&&/\.$/.test(de)&&!avoid.has(-1)){const id=LEX[T[1].toLowerCase()];if(id&&VERBS[id.replace(/^[wv]:/,'')]){const T2=T.slice();const v=T2.splice(1,1)[0];T2.push(v);return{T:T2,i:-1,wrong:v,right:v,order:true};}}
+  return null;
+}
+const punctOf=de=>(de.match(/[.!?]$/)||[''])[0];
+/* Orijinal noktalamayı koruyarak kelimeleri yerleştir (blank: HTML boşluğu) */
+function rebuild(de,T2,blankAt=-1,html=false){
+  const raw=de.split(/\s+/);let j=0;const out=[];
+  for(const r of raw){const m=r.match(/^([„“"(]*)(.*?)([.,!?;:“"”)]*)$/);if(!m||!m[2]||!/[\wäöüßÄÖÜ]/.test(m[2])){out.push(html?esc(r):r);continue;}
+    const w=T2[j];if(w===undefined)return null;out.push(j===blankAt?(html?esc(m[1])+'<span class="blank" id="blank">&nbsp;</span>'+esc(m[3]):m[1]+'___'+m[3]):(html?esc(m[1]+w+m[3]):m[1]+w+m[3]));j++;}
+  return j===T2.length?out.join(' '):null;
+}
+const showSent=(T,de)=>rebuild(de,T)||T.join(' ')+punctOf(de);
+const blankHTML=(de,T,k)=>rebuild(de,T,k,true)||T.map((w,i)=>i===k?'<span class="blank" id="blank">&nbsp;</span>':esc(w)).join(' ')+punctOf(de);
+const CANC={};const canCorrupt=it=>it.kind==='s'&&(CANC[it.id]??(CANC[it.id]=!!corrupt(it.de)));
+
+/* --- Diyalog çiftleri: soru → uygun cevap --- */
+const DIALOG=[];
+UNITS.forEach(Un=>{const P=Un.story.parsed.filter(x=>x.who);for(let i=0;i<P.length-1;i++){const a=P[i],b=P[i+1];if(a.who!==b.who&&/\?\s*$/.test(a.de)&&tok(b.de).length<=12)DIALOG.push({u:Un.idx,q:a,r:b});}});
+function mkDialog(u){
+  const pool=DIALOG.filter(d=>d.u<=u+1);const d=rnd(pool.filter(x=>x.u===u).length?pool.filter(x=>x.u===u):pool);if(!d)return null;
+  const qw=x=>{const f=tok(x.q.de.split(/[.!]\s/).pop())[0];return f?f.toLowerCase():'';};const W=['wie','was','wo','woher','wann','wer','welche','warum','um','von'];
+  const cat=x=>W.includes(qw(x))?qw(x):'yn';const c0=cat(d);
+  const wr=uniqLower(shuffle(DIALOG.filter(x=>x!==d&&x.u!==d.u&&cat(x)!==c0&&cat(x)!=='yn'&&!/^(ja|nein|danke|doch|okay|super|toll)\b/i.test(x.r.de)&&sim(x.r.de,d.r.de)<0.6)).map(x=>x.r.de),[d.r.de]).slice(0,3);
+  if(wr.length<3)return null;
+  const e={type:'dialogueReply',id:'q:'+d.u+':'+DIALOG.indexOf(d),d,say:d.q.de,answer:d.r.de,options:shuffle([d.r.de,...wr])};
+  e.regen=()=>Object.assign({},e,{retry:true,options:shuffle(e.options.slice())});return e;
+}
+
+/* --- "Hangisi farklı?" --- */
+function canOdd(it){return it.noun&&!it.plOnly&&UITEMS[it.u].filter(x=>x.noun&&!x.plOnly&&x.id!==it.id).length>=3;}
+
+/* --- Yeni türlerin üretimi --- */
+const EXTRA_MAKE={
+  picture(e,it){const em=EMOJI[it.id];if(!em)return null;
+    const others=nearItems(it,8,x=>EMOJI[x.id]&&EMOJI[x.id]!==em).slice(0,3);if(others.length<3)return null;
+    e.mode=Math.random()<.55?'w2p':'p2w';e.em=em;
+    if(e.mode==='w2p'){e.answer=em;e.options=shuffle([em,...others.map(x=>EMOJI[x.id])]);}else{e.answer=it.de;e.options=shuffle([it.de,...others.map(x=>x.de)]);}
+    return e;},
+  clozeWord(e,it){const ex=EXAMPLES[it.id];if(!ex)return null;
+    const pref=ex.filter(x=>TEXTS[x.ti].u<=it.u+1);const x=rnd(pref.length?pref:ex);const t=TEXTS[x.ti];const T=tok(t.de);const w=T[x.i];
+    e.T=T;e.k=x.i;e.answer=w;e.ctx=t;let opts=[];const wl=w.toLowerCase();
+    if(it.verb){const v=VERBS[it.verb];let p=v.forms.findIndex(f=>f.split(' ')[0].toLowerCase()===wl);const part=v.part.toLowerCase()===wl;
+      opts=nearItems(it,8,y=>y.verb&&y.verb!==it.verb).map(y=>{const v2=VERBS[y.verb];return part?v2.part:p>=0?v2.forms[p].split(' ')[0]:v2.inf;});}
+    else if(it.noun){const pl=it.pl&&it.pl.toLowerCase()===wl;opts=nearItems(it,8,y=>y.noun&&!y.plOnly&&(!pl||y.pl)).map(y=>pl?y.pl:y.bare);}
+    else opts=nearItems(it,8,y=>!y.noun&&!y.de.includes(' ')).map(y=>y.de);
+    const isCap=w[0]!==w[0].toLowerCase();
+    opts=uniqLower(opts.map(o=>isCap&&x.i===0?cap(o):o),[w,...T]).slice(0,3);
+    if(opts.length<3)return null;e.options=shuffle([w,...opts]);return e;},
+  opposite(e,it){const o=ITEM[ANT[it.id]];if(!o)return null;
+    const wr=uniqLower(nearItems(o,10,y=>y.id!==it.id&&y.id!==o.id&&!!y.noun===!!o.noun).map(y=>y.de),[o.de,it.de]).slice(0,3);if(wr.length<3)return null;
+    e.answer=o.de;e.pair=o.id;e.options=shuffle([o.de,...wr]);return e;},
+  oddOneOut(e,it){const same=pick(UITEMS[it.u].filter(x=>x.noun&&!x.plOnly&&x.id!==it.id),3);
+    const far=ALL.filter(x=>x.kind==='w'&&x.noun&&!x.plOnly&&Math.abs(x.u-it.u)>=2);if(same.length<3||!far.length)return null;
+    const odd=rnd(far);e.id=odd.id;e.odd=odd.id;e.group=it.u;e.answer=odd.de;e.options=shuffle([odd.de,...same.map(x=>x.de)]);e.regen=()=>Object.assign(mkEx(it,'oddOneOut'),{retry:true});return e;},
+  pickSentence(e,it){const a=corrupt(it.de),b=a&&corrupt(it.de,new Set([a.i]));if(!a||!b)return null;
+    const right=showSent(tok(it.de),it.de),A=showSent(a.T,it.de),B=showSent(b.T,it.de);if(new Set([right,A,B]).size<3)return null;
+    e.answer=right;e.options=shuffle([right,A,B]);return e;},
+  findError(e,it){const c=corrupt(it.de);if(!c||c.order)return null;if(c.T.filter(x=>x===c.wrong).length>1)return null;
+    e.T=c.T;e.k=c.i;e.answer=c.wrong;e.right=c.right;e.options=c.T.slice();return e;},
+  trueFalse(e,it){const ok=Math.random()<.5;const shown=ok?it.tr:distract(it,'tr',1)[0];if(!shown)return null;
+    e.shown=shown;e.answer=ok?'Doğru':'Yanlış';e.options=['Doğru','Yanlış'];return e;}
+};
+const MAKE_FALLBACK={drillListen:'drill',picture:'mcTrDe',clozeWord:'listen',opposite:'mcDeTr',oddOneOut:'mcDeTr',pickSentence:'build',findError:'fill',trueFalse:'mcSentTr'};
+
+EXTRA_MAKE.drillListen=(e,it)=>{if(it.kind!=='d')return null;e.say=it.de;e.answer=it.answer;e.options=shuffle([it.answer,...it.wrong.slice(0,3)]);return e;};
+/* --- Yeni türlerin ekranları --- */
+Object.assign(EXTRA_RENDER,{
+  drillListen:e=>{const it=ITEM[e.id];return{b:`<div class="qtitle">Dinle ve boşluğu doldur</div><div class="spkrow"><button class="spk big" onclick="speak(L.cur.say)">🔊</button><button class="spk slow" onclick="speak(L.cur.say,{slow:1})">🐢</button></div><div class="bubble" style="margin-bottom:20px">${esc(it.q).replace('___','<span class="blank" id="blank">&nbsp;</span>')}</div><div class="grid2o">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},1)">${esc(o)}</button>`).join('')}</div>`};},
+  picture:e=>{const it=ITEM[e.id];return{b:e.mode==='w2p'
+    ?`<div class="qtitle">Hangisi?</div><div class="prompt"><button class="spk" onclick="sayId(${jsq(e.id)})">🔊</button><div class="bubble">${artHTML(it)}</div></div><div class="picgrid">${e.options.map((o,i)=>`<button class="opt pic" id="o${i}" onclick="sel(${i})">${o}</button>`).join('')}</div>`
+    :`<div class="qtitle">Bu nedir?</div><div class="bigemoji">${e.em}</div><div class="opts">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},1)"><span class="k">${i+1}</span><span>${esc(o)}</span></button>`).join('')}</div>`};},
+  clozeWord:e=>({b:`<div class="qtitle">Hangi kelime gelmeli?</div><div class="bubble" style="margin-bottom:8px">${blankHTML(e.ctx.de,e.T,e.k)}</div><div class="muted" style="font-weight:700;margin-bottom:20px">${esc(e.ctx.tr)}</div><div class="grid2o">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},1)">${esc(o)}</button>`).join('')}</div>`}),
+  opposite:e=>{const it=ITEM[e.id];return{b:`<div class="qtitle">${it.noun?'Karşılığı hangisi?':'Zıt anlamlısı hangisi?'}</div><div class="bignoun">${artHTML(it)}</div><div class="bigtr">${esc(it.tr)}</div><div class="grid2o">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},1)">${esc(o)}</button>`).join('')}</div>`};},
+  oddOneOut:e=>({b:`<div class="qtitle">Hangisi gruba uymuyor?</div><div class="muted" style="font-weight:700;margin:-8px 0 18px">Üçü aynı konudan, biri farklı.</div><div class="grid2o">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},1)">${esc(o)}</button>`).join('')}</div>`}),
+  pickSentence:e=>{const it=ITEM[e.id];return{b:`<div class="qtitle">Hangi cümle doğru?</div><div class="prompt"><div class="bubble">${esc(it.tr)}</div></div><div class="opts">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i})"><span class="k">${i+1}</span><span>${esc(o)}</span></button>`).join('')}</div>`};},
+  findError:e=>{const it=ITEM[e.id];const raw=rebuild(it.de,e.T);const parts=raw?raw.split(' '):e.T;return{b:`<div class="qtitle">Hatalı kelimeye dokun</div><div class="muted" style="font-weight:700;margin:-8px 0 18px">${esc(it.tr)}</div><div class="errline">${e.T.map((w,i)=>`<button class="opt tokopt" id="o${i}" onclick="sel(${i})">${esc(parts[i]&&parts[i].includes(w)?parts[i]:w)}</button>`).join('')}</div>`};},
+  trueFalse:e=>{const it=ITEM[e.id];return{b:`<div class="qtitle">Çeviri doğru mu?</div><div class="prompt"><button class="spk" onclick="sayId(${jsq(e.id)})">🔊</button><div class="bubble">${gl(it.de)}</div></div><div class="tfbox">= ${esc(e.shown)}</div><div class="grid2o">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i})">${o==='Doğru'?'✅ Doğru':'❌ Yanlış'}</button>`).join('')}</div>`};},
+  dialogueReply:e=>({b:`<div class="qtitle">En uygun cevap hangisi?</div><div class="sline" style="margin-bottom:18px"><div class="av">${AVATAR(e.d.q.who)}</div><div class="bx"><div class="who">${esc(e.d.q.who)}</div><div class="de">${gl(e.d.q.de)} <button class="chip" style="display:inline;padding:0 4px" onclick="speak(L.cur.say)">🔊</button></div><div class="trl">${esc(e.d.q.tr)}</div></div></div><div class="opts">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},1)"><span class="k">${i+1}</span><span>${esc(o)}</span></button>`).join('')}</div>`})
+});
+Object.assign(EXTRA_ANSWER,{
+  picture:(e,ok)=>{const it=ITEM[e.id];return `<div class="ans"><button onclick="sayId(${jsq(e.id)})">🔊</button><span>${e.em} ${it.noun?artHTML(it):esc(it.de)}</span></div><div class="tr">${esc(it.tr)}</div>`;},
+  clozeWord:(e,ok)=>`<div class="ans"><button onclick="speak(${jsq(e.ctx.de)})">🔊</button><span>${esc(e.ctx.de)}</span></div><div class="tr">${esc(e.ctx.tr)} · <b>${esc(e.answer)}</b> = ${esc(ITEM[e.id].tr)}</div>`,
+  opposite:(e,ok)=>{const a=ITEM[e.id],b=ITEM[e.pair];return `<div class="ans"><button onclick="speak(${jsq(b.de)})">🔊</button><span>${artHTML(a)} ↔ ${artHTML(b)}</span></div><div class="tr">${esc(a.tr)} ↔ ${esc(b.tr)}</div>`;},
+  oddOneOut:(e,ok)=>{const o=ITEM[e.odd];return `<div class="ans"><button onclick="sayId(${jsq(e.odd)})">🔊</button><span>${ok?'':'Farklı olan: '}${artHTML(o)} (${esc(o.tr)})</span></div><div class="tr">Diğerleri: ${esc(UNITS[e.group].tr)}</div>`;},
+  findError:(e,ok)=>{const it=ITEM[e.id];return `<div class="ans"><button onclick="sayId(${jsq(e.id)})">🔊</button><span><s>${esc(e.answer)}</s> → <b>${esc(e.right)}</b></span></div><div class="tr">${esc(it.de)}</div>`;},
+  trueFalse:(e,ok)=>{const it=ITEM[e.id];return `<div class="ans"><button onclick="sayId(${jsq(e.id)})">🔊</button><span>${esc(it.de)}</span></div><div class="tr">= ${esc(it.tr)}</div>`;},
+  dialogueReply:(e,ok)=>`<div class="ans"><button onclick="speak(${jsq(e.answer)})">🔊</button><span>${esc(e.answer)}</span></div><div class="tr">${esc(e.d.r.tr)}</div>`
+});
+
+/* ===================== Çeşitlilik planlayıcısı =====================
+   1) Her tür bir derste ne kadar kullanıldıysa o kadar az seçilir
+   2) Aynı tür art arda gelmez, aynı "aile" üç kez üst üste gelmez
+   Aileler: R = tanıma, C = bağlam/dilbilgisi, P = üretim (yaz/kur/konuş), M = eşleştirme */
+const FAMILY={mcDeTr:'R',mcTrDe:'R',listen:'R',listenMeaning:'R',picture:'R',trueFalse:'R',mcSentTr:'R',
+  clozeWord:'C',drillListen:'C',fill:'C',listenFill:'C',pickSentence:'C',findError:'C',dialogueReply:'C',oddOneOut:'C',opposite:'C',article:'C',plural:'C',conj:'C',conjType:'C',perfekt:'C',drill:'C',drillType:'C',
+  type:'P',dictation:'P',build:'P',buildListen:'P',typeSent:'P',speak:'P',speakListen:'P',match:'M',listenMatch:'M',intro:'I'};
+const BASE_W={mcDeTr:.7,mcTrDe:.7,listen:1,listenMeaning:1,type:.7,dictation:.7,speak:1.1,article:.8,picture:1.4,clozeWord:1.6,opposite:1.1,oddOneOut:.9,plural:.8,conj:1,conjType:.8,perfekt:1,
+  build:1,buildListen:1.1,fill:.9,listenFill:1,mcSentTr:.6,speakListen:1,typeSent:.7,pickSentence:1.3,findError:1.3,trueFalse:.9};
+function pickType(cands,usage,last){
+  const ws=cands.map(t=>(BASE_W[t]||1)/(1+2.5*(usage[t]||0))*((usage[t]||0)>=3?0.03:1)*(t===last?0.02:1)*(last&&FAMILY[t]===FAMILY[last]?0.6:1));
+  let r=Math.random()*ws.reduce((a,b)=>a+b,0);for(let i=0;i<cands.length;i++){r-=ws[i];if(r<=0)return cands[i];}return cands[cands.length-1];
+}
+function spread(list){
+  const out=[],pool=list.slice();
+  while(pool.length){const p=out[out.length-1],p2=out[out.length-2];
+    let i=pool.findIndex(e=>!p||(e.type!==p.type&&e.id!==p.id&&!(p2&&FAMILY[e.type]===FAMILY[p.type]&&FAMILY[p.type]===FAMILY[p2.type])));
+    if(i<0)i=pool.findIndex(e=>!p||e.type!==p.type);if(i<0)i=0;out.push(pool.splice(i,1)[0]);}
+  /* onarım: sonda kalan art arda tekrarları öne taşı */
+  for(let i=1;i<out.length;i++){if(out[i].type!==out[i-1].type)continue;
+    for(let j=0;j<out.length;j++){const a=out[j-1],b=out[j+1];if(j===i||j===i-1||out[j].type===out[i].type)continue;
+      if((!a||a.type!==out[i].type)&&(!b||b.type!==out[i].type)&&out[i-1].type!==out[j].type&&(!out[i+1]||out[i+1].type!==out[j].type)){[out[i],out[j]]=[out[j],out[i]];break;}}}
+  return out;
+}
+function mkPairs(words,type){const ids=words.map(w=>w.id);return{type:type||'match',ids,left:shuffle(ids.slice()),right:shuffle(ids.slice())};}
+
 /* ---- js/04_flow.js ---- */
 /* ===================== Modal ===================== */
 function modal(html){closeModal();const m=document.createElement('div');m.className='modal';m.id='modal';m.innerHTML=`<div class="sheet">${html}</div>`;m.onclick=e=>{if(e.target===m)closeModal();};document.body.appendChild(m);}
@@ -3115,6 +3330,7 @@ function finishStory(){
 }
 
 /* ===================== Ders sonu ===================== */
+function finishVariety(){}
 function finish(){
   if(L.timer)clearInterval(L.timer);
   const secs=Math.round((Date.now()-L.start)/1000);const acc=Math.round(100*L.ok/Math.max(1,L.ok+L.bad));
@@ -3158,16 +3374,16 @@ const ri=(a,b)=>a+Math.floor(Math.random()*(b-a+1));
 function seenOr(kind,fallbackUnits=2){const s=seenIds().map(id=>ITEM[id]).filter(x=>!kind||x.kind===kind);return s.length>=6?s:UITEMS.slice(0,fallbackUnits).flat().filter(x=>!kind||x.kind===kind);}
 function practice(mode){
   RET_TAB='practice';let q=[],title='Pratik tamam!';const seen=seenIds().map(id=>ITEM[id]);
-  if(mode==='due'){q=dueIds().slice(0,15).map(id=>exFor(ITEM[id],{test:Math.random()<.35,grammar:true}));title='Tekrar tamam!';}
-  else if(mode==='weak'){q=seen.filter(x=>S.srs[x.id].w>0||S.srs[x.id].b<=1).sort((a,b)=>(S.srs[b.id].w-S.srs[b.id].b)-(S.srs[a.id].w-S.srs[a.id].b)).slice(0,12).map(x=>exFor(x,{grammar:true}));title='Zayıf noktalar güçlendi!';}
+  if(mode==='due'){q=variedSession(dueIds().slice(0,15).map(id=>ITEM[id]),{grammar:true});title='Tekrar tamam!';}
+  else if(mode==='weak'){q=seen.filter(x=>S.srs[x.id].w>0||S.srs[x.id].b<=1).sort((a,b)=>(S.srs[b.id].w-S.srs[b.id].b)-(S.srs[a.id].w-S.srs[a.id].b)).slice(0,12);q=variedSession(q,{grammar:true});title='Zayıf noktalar güçlendi!';}
   else if(mode==='listen'){q=pick(seenOr().filter(x=>x.kind!=='d'),14).map(x=>mkEx(x,x.kind==='w'?rnd(['listen','listenMeaning','dictation']):rnd(['buildListen','listenFill','listenMeaning','dictation','speakListen'].filter(t=>t!=='speakListen'||speakOK()))));title='Kulakların açıldı!';}
   else if(mode==='speak'){if(!speakOK()){toast(S.settings.speak?'Bu cihazda mikrofon kullanılamıyor':'Konuşma alıştırmaları ayarlardan kapalı');return;}q=pick(seenOr('s'),7).map(x=>mkEx(x,Math.random()<.35?'speakListen':'speak')).concat(pick(seenOr('w'),4).map(x=>mkEx(x,'speak')));q=shuffle(q);title='Konuşma turu bitti!';}
   else if(mode==='article'){q=pick(seenOr('w',4).filter(x=>x.noun&&!x.plOnly),15).map(x=>mkEx(x,'article'));title='Artikel avı bitti!';}
   else if(mode==='plural'){q=pick(seenOr('w',6).filter(x=>x.pl&&!x.plOnly),12).map(x=>mkEx(x,'plural'));title='Çoğul avı bitti!';}
-  else if(mode==='mistakes'){const ids=[...new Set(S.log.map(l=>l.id))].filter(id=>ITEM[id]).slice(0,14);q=ids.map(id=>exFor(ITEM[id],{grammar:true}));title='Hatalar düzeldi!';}
-  else{q=pick(seenOr().filter(Boolean),12).map(x=>exFor(x,{test:Math.random()<.3,grammar:true}));}
+  else if(mode==='mistakes'){const ids=[...new Set(S.log.map(l=>l.id))].filter(id=>ITEM[id]).slice(0,14);q=variedSession(ids.map(id=>ITEM[id]),{grammar:true});title='Hatalar düzeldi!';}
+  else{q=variedSession(pick(seenOr().filter(Boolean),12),{grammar:true});const u=Math.max(0,...seenIds().map(id=>ITEM[id].u));const d=mkDialog(u);if(d)q.splice(4,0,d);}
   const w=q.map(e=>ITEM[e.id]).filter(x=>x&&x.kind==='w');
-  if(['due','weak','mix'].includes(mode)&&w.length>=5)q.splice(2,0,mkMatch(pick(w,5)));
+  if(['due','weak','mix'].includes(mode)&&w.length>=5)q.splice(2,0,mkPairs(pick(w,5),rnd(['match','listenMatch'])));
   if(!q.length){toast('Burada çalışacak bir şey yok, önce birkaç ders yap!');return;}
   begin({kind:'practice',queue:q,title});
 }
@@ -3478,7 +3694,7 @@ function renderDictList(){
 }
 
 /* ---------- Profil ---------- */
-const TYPE_TR={mcDeTr:'Anlam seçme',mcTrDe:'Almancasını seçme',listen:'Dinleyip seçme',type:'Kelime yazma',dictation:'Dikte',article:'Artikel',plural:'Çoğul',match:'Eşleştirme',conj:'Fiil çekimi',conjType:'Fiil çekimi (yazma)',perfekt:'Perfekt',drill:'Dilbilgisi',drillType:'Dilbilgisi (yazma)',build:'Cümle kurma',buildListen:'Dinleyip dizme',fill:'Boşluk doldurma',listenMeaning:'Dinleyip anlama',listenFill:'Dinleyip boşluk',speakListen:'Dinle-tekrar et',mcSentTr:'Cümle anlama',typeSent:'Cümle yazma',speak:'Konuşma',numListen:'Sayı dinleme',numRead:'Sayı okuma',priceListen:'Fiyat dinleme',timeListen:'Saat dinleme',timeRead:'Saat söyleme',dateListen:'Tarih',yearListen:'Yıl',examHear:'Sınav: Hören',examRF:'Sınav: Lesen',examAd:'Sınav: ilanlar'};
+const TYPE_TR={mcDeTr:'Anlam seçme',mcTrDe:'Almancasını seçme',listen:'Dinleyip seçme',type:'Kelime yazma',dictation:'Dikte',article:'Artikel',plural:'Çoğul',match:'Eşleştirme',conj:'Fiil çekimi',conjType:'Fiil çekimi (yazma)',perfekt:'Perfekt',drill:'Dilbilgisi',drillType:'Dilbilgisi (yazma)',build:'Cümle kurma',buildListen:'Dinleyip dizme',fill:'Boşluk doldurma',picture:'Resimli seçim',clozeWord:'Cümlede kelime',opposite:'Zıt anlam',oddOneOut:'Farklı olanı bul',pickSentence:'Doğru cümleyi seç',findError:'Hatayı bul',trueFalse:'Doğru mu yanlış mı',dialogueReply:'Diyalog cevabı',listenMatch:'Sesli eşleştirme',listenMeaning:'Dinleyip anlama',listenFill:'Dinleyip boşluk',speakListen:'Dinle-tekrar et',mcSentTr:'Cümle anlama',typeSent:'Cümle yazma',speak:'Konuşma',numListen:'Sayı dinleme',numRead:'Sayı okuma',priceListen:'Fiyat dinleme',timeListen:'Saat dinleme',timeRead:'Saat söyleme',dateListen:'Tarih',yearListen:'Yıl',examHear:'Sınav: Hören',examRF:'Sınav: Lesen',examAd:'Sınav: ilanlar'};
 function meHTML(){
   const st=streak(),seen=seenIds(),words=seen.filter(id=>ITEM[id].kind==='w').length,mast=seen.filter(id=>S.srs[id].b>=4).length;
   const doneL=NODES.filter(n=>isDone(n.key)).length;const mins=Math.round(Object.values(S.time).reduce((a,b)=>a+b,0)/60);
