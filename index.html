@@ -3752,6 +3752,820 @@ if('speechSynthesis' in window){loadVoices();speechSynthesis.onvoiceschanged=()=
 render();scrollCur();
 if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost')&&TOP){navigator.serviceWorker.register('sw.js').catch(()=>{});}
 
+/* ==CALL-BEGIN== */
+/* ---- call.js ---- */
+/* ===================== Görüntülü konuşma (senaryolu) + yapay zekâ komutu =====================
+   Veri: C({u,who,av,pitch,t,tr,role,goal,lines}) — dil ayarları CALL_CFG'de (veri dosyasında).
+   lines satırları:
+     metin | çeviri        karakter söyler, cevap beklemez
+     ? soru | çeviri       karakter sorar, cevap bekler
+     = a, b, c             (isteğe bağlı) kısa da olsa kabul edilecek ifadeler
+     ~ örnek | çeviri      örnek cevap (ipucu ve özet)
+     + tepki | çeviri      doğru cevaptan sonra karakterin tepkisi */
+const CALLS=[];
+function C(o){
+  const turns=[];let cur=null;
+  o.lines.trim().split('\n').map(s=>s.trim()).filter(Boolean).forEach(s=>{
+    const m=/^([?=~+])\s*(.*)$/.exec(s);const tag=m?m[1]:'';const body=m?m[2]:s;
+    const [a,b]=body.split('|').map(x=>(x||'').trim());
+    if(tag==='?'){cur={q:a,tr:b||'',kw:null,sample:'',str:'',ok:'',oktr:''};turns.push({t:'ask',x:cur});}
+    else if(tag==='='){if(cur)cur.kw=body.split(',').map(x=>x.trim()).filter(Boolean);}
+    else if(tag==='~'){if(cur){cur.sample=a;cur.str=b||'';}}
+    else if(tag==='+'){if(cur){cur.ok=a;cur.oktr=b||'';}}
+    else turns.push({t:'say',x:{q:a,tr:b||''}});
+  });
+  o.turns=turns;o.nq=turns.filter(t=>t.t==='ask').length;CALLS.push(o);
+}
+let CALL=null,CALLH=false;
+const callById=u=>CALLS.find(c=>c.u===u);
+const mmss=s=>String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
+
+(function(){const st=document.createElement('style');st.textContent=`
+.vcall{position:fixed;inset:0;z-index:60;background:radial-gradient(circle at 50% 28%,#2d3d5c,#0d131f 72%);color:#fff;display:flex;flex-direction:column}
+.vtop{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 14px 6px}
+.vtop>div{flex:1;text-align:center;line-height:1.25}.vtop small{display:block;opacity:.7;font-weight:800;font-variant-numeric:tabular-nums}
+.vx{background:rgba(255,255,255,.13);border:0;color:#fff;width:42px;height:42px;border-radius:50%;font-size:18px;cursor:pointer;flex:none}
+.vstage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:8px 18px;min-height:0;overflow:auto}
+.vav{width:148px;height:148px;border-radius:50%;background:rgba(255,255,255,.1);display:flex;align-items:center;justify-content:center;font-size:90px;position:relative;flex:none}
+.vav::after{content:'';position:absolute;inset:-8px;border-radius:50%;border:4px solid #58cc02;opacity:0}
+.vav.talk span{animation:vtalk .32s ease-in-out infinite alternate}.vav.talk::after{animation:vring 1.2s ease-out infinite}
+@keyframes vtalk{from{transform:scale(1)}to{transform:scale(1.07) translateY(-3px)}}
+@keyframes vring{0%{opacity:.85;transform:scale(.95)}100%{opacity:0;transform:scale(1.28)}}
+.vname{font-weight:900;margin:12px 0 8px;opacity:.85}
+.vsub{background:rgba(0,0,0,.35);border-radius:16px;padding:12px 16px;max-width:540px;width:100%;text-align:center;font-size:19px;font-weight:700;line-height:1.38;min-height:52px}
+.vsub .gw{border-bottom:2px dotted rgba(255,255,255,.45)}
+.vtr{font-size:14px;opacity:.72;margin-top:6px;font-weight:600}.vtr.hide{display:none}
+.vself{position:absolute;right:14px;top:calc(66px + env(safe-area-inset-top));width:82px;height:108px;border-radius:14px;background:rgba(255,255,255,.12);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:32px;overflow:hidden;cursor:pointer;border:2px solid rgba(255,255,255,.22)}
+.vself small{font-size:10px;font-weight:800;opacity:.75}.vself video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.vme{padding:4px 18px 0;display:flex;flex-direction:column;align-items:center;gap:8px;min-height:44px}
+.vme>*{max-width:540px;width:100%}
+.vbub{background:#1cb0f6;color:#fff;border-radius:16px 16px 4px 16px;padding:9px 14px;font-weight:700;width:auto!important;align-self:flex-end;margin-left:auto}
+.vme .vbubw{display:flex}
+.vhint{opacity:.78;font-weight:700;font-size:14px;text-align:center}
+.vhintbox{background:rgba(255,200,0,.14);border:1px solid rgba(255,200,0,.5);border-radius:14px;padding:10px 14px;font-weight:700}
+.vhintbox .vtr{margin-top:3px}
+.vtype{display:flex;gap:8px}.vtype .inp{flex:1;margin:0}
+.vbar{display:flex;justify-content:center;align-items:center;gap:14px;padding:14px 14px calc(18px + env(safe-area-inset-bottom))}
+.vbtn{width:52px;height:52px;border-radius:50%;border:0;background:rgba(255,255,255,.16);color:#fff;font-size:22px;cursor:pointer;flex:none}
+.vbtn.red{background:#ff4b4b}
+.vmic{width:76px;height:76px;border-radius:50%;border:0;background:#58cc02;font-size:34px;cursor:pointer;box-shadow:0 5px 0 #46a302;flex:none}
+.vmic.on{background:#ff4b4b;box-shadow:0 5px 0 #c03a3a;animation:vpulse 1s infinite}
+@keyframes vpulse{50%{transform:scale(1.08)}}
+.callrow{width:100%;background:none;border-left:0;border-right:0;border-top:0;font:inherit;color:inherit;cursor:pointer;text-align:left}
+.cav{font-size:30px;width:42px;text-align:center;flex:none}
+.clog{padding:9px 0;border-bottom:2px solid var(--line);font-weight:600}.clog:last-child{border-bottom:0}
+.aisteps{font-weight:600;padding-left:22px;margin:6px 0 12px;line-height:1.45}
+.aibtns{display:flex;gap:10px}.aibtns .btn{flex:1;text-decoration:none;display:flex;align-items:center;justify-content:center}`;
+document.head.appendChild(st);})();
+
+/* ---------- Liste ve menü ---------- */
+function callsScreen(){
+  const R=S.calls||{};
+  return `<button class="linkbtn" style="margin:0 0 6px;padding-left:0" onclick="PSUB='';render()">← Pratik</button><div class="h1">📞 Görüntülü konuşma</div><p class="sub">Karakteri ara, sorularına sesli cevap ver. Aynı senaryoyu istersen bir yapay zekâ uygulamasında serbest sohbet olarak sürdür.</p>
+  <div class="card" style="padding:4px 14px">${CALLS.map(c=>{const ui=UNITS.findIndex(x=>x.id===c.u);const r=R[c.u];
+    return `<button class="row callrow" onclick="callMenu('${c.u}')"><span class="cav">${c.av}</span><div style="flex:1"><div class="de">${esc(c.t)}</div><div class="trr">${ui+1}. ünite · ${esc(c.tr)}</div></div>${r?`<span class="pill">✅ ${r.best}/${c.nq}</span>`:''}</button>`;}).join('')}</div>`;
+}
+function callMenu(u){
+  const c=callById(u);
+  modal(`<div style="text-align:center"><div style="font-size:58px">${c.av}</div><h2>${esc(c.t)}</h2><p class="muted" style="font-weight:700">${esc(c.who)} · ${esc(c.role)}</p><p style="font-weight:600">🎯 ${esc(c.goal)}</p></div>
+  <button class="btn" onclick="closeModal();startCall('${u}')">📞 Ara (${c.nq} soru)</button>
+  <button class="btn blue" onclick="aiPrompt('${u}')">🤖 Yapay zekâyla serbest konuş</button>
+  <button class="btn ghost" onclick="closeModal()">Kapat</button>`);
+}
+{const _pH=practiceHTML;practiceHTML=function(){
+  if(PSUB==='calls')return callsScreen();
+  const h=_pH();if(PSUB)return h;
+  return h.replace('<div class="tiles">',`<div class="tiles"><button class="tile wide" onclick="PSUB='calls';render()"><span class="ic">📞</span><div><b>Görüntülü konuşma</b><br><small>${CALLS.length} senaryo · sesli cevap ver · yapay zekâyla serbest sohbet</small></div></button>`);
+};}
+window.addEventListener('popstate',()=>{
+  if(!CALLH)return;
+  if(CALL){if(TOP)try{history.pushState({call:1},'');}catch(e){}endCallAsk();}
+  else{CALLH=false;TAB='practice';PSUB='calls';render();}
+});
+
+/* ---------- Görüşme ---------- */
+function startCall(u){
+  const c=callById(u);if(!c)return;
+  closeModal();stopRec();if(typeof hideGloss==='function')hideGloss();
+  if(CALL)callCleanup();
+  CALL={c,i:0,ask:null,tries:0,ok:0,first:0,log:[],start:Date.now(),sub:S.settings.callSub!==false,stream:null};
+  if(TOP&&!CALLH){try{history.pushState({call:1},'');CALLH=true;}catch(e){}}
+  app.innerHTML=`<div class="vcall">
+  <div class="vtop"><button class="vx" onclick="endCallAsk()" title="Kapat">✕</button><div><b>${esc(c.who)}</b><small id="vtime">00:00</small></div><button class="vx" onclick="callSubToggle()" title="Türkçe altyazı">💬</button></div>
+  <div class="vstage"><div class="vav" id="vav"><span>${c.av}</span></div><div class="vname">${esc(c.who)}</div><div class="vsub" id="vsub"><i>Aranıyor…</i></div></div>
+  <div class="vself" id="vself" onclick="callCam()"><span>🙂</span><small>KAMERA</small></div>
+  <div class="vme" id="vme"></div>
+  <div class="vbar" id="vbar"><button class="vbtn red" onclick="endCallAsk()" title="Kapat">📞</button></div></div>`;
+  CALL.timer=setInterval(()=>{if(!CALL)return;const t=$('#vtime');if(t)t.textContent=mmss(Math.floor((Date.now()-CALL.start)/1000));},1000);
+  const me=CALL;setTimeout(()=>{if(CALL===me)callStep();},1100);
+}
+function callStep(){
+  if(!CALL)return;const c=CALL.c;
+  if(CALL.i>=c.turns.length)return callFinish(false);
+  const t=c.turns[CALL.i++];
+  if(t.t==='say'){callSay(t.x.q,t.x.tr,callStep);return;}
+  CALL.ask=t.x;CALL.tries=0;
+  callSay(t.x.q,t.x.tr,()=>callWait(false));
+}
+function callSay(text,tr,next){
+  if(!CALL)return;const me=CALL;
+  $('#vsub').innerHTML=`<div>${gl(text)}</div><div class="vtr ${CALL.sub?'':'hide'}">${esc(tr||'')}</div>`;
+  $('#vbar').innerHTML=`<button class="vbtn" onclick="callSkipSay()" title="Atla">⏭️</button><button class="vbtn red" onclick="endCallAsk()" title="Kapat">📞</button>`;
+  const av=$('#vav');if(av)av.classList.add('talk');
+  let done=false;
+  const fin=()=>{if(done)return;done=true;clearTimeout(me.sayT);const a=$('#vav');if(a)a.classList.remove('talk');if(CALL===me&&next)next();};
+  me.fin=fin;me.sayT=setTimeout(fin,2600+text.length*90/(S.settings.rate||1));
+  speak(text,{pitch:CALL.c.pitch||1,onend:()=>setTimeout(fin,300)});
+}
+function callSkipSay(){if(!CALL||!CALL.fin)return;try{speechSynthesis.cancel();}catch(e){}CALL.fin();}
+function callWait(keep){
+  if(!CALL||!CALL.ask)return;
+  $('#vbar').innerHTML=`<button class="vbtn" onclick="callHint()" title="İpucu">💡</button><button class="vbtn" onclick="callRepeat()" title="Tekrar söylet">🔁</button><button class="vmic" id="vmic" onclick="callMic()">🎤</button><button class="vbtn" onclick="callType()" title="Yazarak cevap ver">⌨️</button><button class="vbtn red" onclick="endCallAsk()" title="Kapat">📞</button>`;
+  const canMic=TOP&&SR&&!SRFAIL;
+  const hint=`<div class="vhint">${canMic?'🎤 Mikrofona dokun ve cevap ver':'⌨️ Bu cihazda ses tanıma yok; cevabını yaz'}</div>`;
+  if(keep)$('#vme').insertAdjacentHTML('beforeend',hint);else $('#vme').innerHTML=hint;
+  if(CALL.tries>=2)callHint();
+}
+function callRepeat(){if(!CALL||!CALL.ask)return;CALL.rep=(CALL.rep||0)+1;speak(CALL.ask.q,{pitch:CALL.c.pitch||1,rate:CALL.rep%2?0.8:1});}
+function callHint(){
+  if(!CALL||!CALL.ask||$('#vhb'))return;const q=CALL.ask;
+  const body=q.sample?`💡 Şöyle diyebilirsin:<div style="margin-top:4px">${esc(q.sample)} <button class="chip" style="display:inline;padding:0 6px" onclick="speak(${esc(JSON.stringify(q.sample))})">🔊</button></div><div class="vtr">${esc(q.str)}</div>`:'💡 Tam bir cümleyle cevap ver.';
+  $('#vme').insertAdjacentHTML('beforeend',`<div class="vhintbox" id="vhb">${body}</div>`);
+}
+function callType(){
+  if(!CALL||!CALL.ask)return;stopRec();
+  const old=$('#vtype');if(old){$('#vin').focus();return;}
+  $('#vme').insertAdjacentHTML('afterbegin',`<div class="vtype" id="vtype"><input class="inp" id="vin" placeholder="Cevabını yaz…" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="if(event.key==='Enter')callTyped()"><button class="btn sm" style="width:auto;margin:0" onclick="callTyped()">Gönder</button></div>`);
+  setTimeout(()=>{const i=$('#vin');if(i)i.focus();},50);
+}
+function callTyped(){const i=$('#vin');const v=i?i.value.trim():'';if(v)callAnswer([v]);}
+function callMic(){
+  if(!CALL||!CALL.ask)return;
+  if(!TOP||!SR||SRFAIL){callType();return;}
+  if(REC){try{REC.stop();}catch(e){}return;}
+  try{speechSynthesis.cancel();}catch(e){}
+  const mic=$('#vmic');mic.classList.add('on');
+  const setMe=h=>{const m=$('#vme');if(m)m.innerHTML=h;};
+  setMe('<div class="vhint">Hazırlanıyor…</div>');
+  let fin=null,interim='',err=false;
+  try{
+    const r=new SR();REC=r;r.lang=CALL_CFG.lang;r.interimResults=true;r.maxAlternatives=5;r.continuous=false;
+    r.onstart=()=>setMe('<div class="vhint">🔴 Dinliyorum… konuş</div>');
+    r.onresult=ev=>{for(let i=ev.resultIndex;i<ev.results.length;i++){const x=ev.results[i];if(x.isFinal)fin=[...x].map(a=>a.transcript);else interim=x[0].transcript;}
+      if(!fin)setMe('<div class="vbubw"><div class="vbub">'+esc(interim)+'…</div></div>');};
+    r.onerror=ev=>{err=true;const er=ev.error;
+      if(['service-not-allowed','network','language-not-supported'].includes(er)||er==='not-allowed')SRFAIL=true;
+      const msg={'no-speech':'Ses algılanmadı. Mikrofona dokun ve hemen konuş.','audio-capture':'Mikrofon açılamadı, tekrar dene.','not-allowed':'Mikrofon izni yok. Cevabını yazabilirsin ⌨️','service-not-allowed':'Ses tanıma kapalı. Cevabını yazabilirsin ⌨️','network':'Ses tanıma internet istiyor. Cevabını yazabilirsin ⌨️','language-not-supported':'Bu dilde ses tanıma yok. Cevabını yazabilirsin ⌨️','aborted':''}[er];
+      setMe('<div class="vhint">'+esc(msg===undefined?'Ses tanıma hatası: '+er:msg)+'</div>');};
+    r.onend=()=>{REC=null;const m=$('#vmic');if(m)m.classList.remove('on');
+      if(fin)callAnswer(fin);else if(interim)callAnswer([interim]);
+      else if(!err)setMe('<div class="vhint">Bir şey duyamadım 🤔 Tekrar dokun ve konuş.</div>');};
+    r.start();
+  }catch(e){REC=null;SRFAIL=true;mic.classList.remove('on');callType();}
+}
+function callJudge(a,q){
+  const W=normSpeech(a).split(' ').filter(Boolean);if(!W.length)return false;
+  if(q.sample&&speechScore(a,q.sample).score>=0.7)return true;
+  if(q.kw&&q.kw.some(k=>{const K=normSpeech(k).split(' ').filter(Boolean);for(let i=0;i+K.length<=W.length;i++){if(K.every((w,j)=>wordEq(W[i+j],w)))return true;}return false;}))return true;
+  return W.length>=CALL_CFG.minW;
+}
+function callAnswer(alts){
+  if(!CALL||!CALL.ask)return;const q=CALL.ask;
+  alts=alts.map(a=>String(a).trim()).filter(Boolean);if(!alts.length)return;
+  const best=alts.find(a=>callJudge(a,q));const said=best||alts[0];
+  $('#vme').innerHTML=`<div class="vbubw"><div class="vbub">${esc(said)}</div></div>`;
+  if(best){
+    beep(true);if(CALL.tries===0)CALL.first++;CALL.ok++;
+    CALL.log.push({q:q.q,said:best,sample:q.sample,ok:true});CALL.ask=null;
+    if(q.ok)callSay(q.ok,q.oktr,callStep);else setTimeout(callStep,450);
+  }else{
+    CALL.tries++;
+    if(CALL.tries>=3){CALL.log.push({q:q.q,said,sample:q.sample,ok:false});CALL.ask=null;const m=CALL_CFG.moveOn;callSay(m[0],m[1],callStep);return;}
+    const s=CALL_CFG.sorry[(CALL.tries-1)%CALL_CFG.sorry.length];
+    callSay(s[0]+' '+q.q,s[1]+' '+q.tr,()=>callWait(true));
+  }
+}
+function callSubToggle(){if(!CALL)return;CALL.sub=!CALL.sub;S.settings.callSub=CALL.sub;save();$$('#vsub .vtr').forEach(x=>x.classList.toggle('hide',!CALL.sub));toast(CALL.sub?'Türkçe altyazı açık':'Türkçe altyazı kapalı');}
+function callCam(){
+  if(!CALL)return;const box=$('#vself');
+  if(CALL.stream){CALL.stream.getTracks().forEach(t=>t.stop());CALL.stream=null;box.innerHTML='<span>🙂</span><small>KAMERA</small>';return;}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){toast('Bu cihazda kamera açılamıyor');return;}
+  const me=CALL;
+  navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false}).then(st=>{
+    if(CALL!==me){st.getTracks().forEach(t=>t.stop());return;}
+    CALL.stream=st;box.innerHTML='<video autoplay muted playsinline></video>';const v=box.querySelector('video');v.srcObject=st;
+  }).catch(()=>toast('Kamera izni verilmedi'));
+}
+function endCallAsk(){
+  if(!CALL)return;
+  modal(`<div style="text-align:center"><div style="font-size:50px">📞</div><h2>Görüşmeyi bitir?</h2><p class="muted" style="font-weight:600">${CALL.ok} soruyu cevapladın. Bitirirsen özet ekranı açılır.</p></div><button class="btn blue" onclick="closeModal()">Devam et</button><button class="btn ghost" style="color:var(--red)" onclick="closeModal();callFinish(true)">Bitir</button>`);
+}
+function callCleanup(){
+  if(!CALL)return;clearInterval(CALL.timer);clearTimeout(CALL.sayT);stopRec();
+  try{speechSynthesis.cancel();}catch(e){}
+  if(CALL.stream)CALL.stream.getTracks().forEach(t=>t.stop());
+}
+function callFinish(early){
+  if(!CALL)return;const k=CALL,c=k.c;callCleanup();CALL=null;
+  const dur=Math.round((Date.now()-k.start)/1000);
+  S.calls=S.calls||{};const r=S.calls[c.u]||{best:0,n:0};r.n++;r.best=Math.max(r.best,k.ok);S.calls[c.u]=r;
+  const xp=k.ok?(early?k.ok*2:5+k.ok*3):0;if(xp)addXP(xp);save();
+  if(!early||k.ok)beep(true);
+  app.innerHTML=`<div class="lesson"><div class="lhead"><button class="x" onclick="callExit()">✕</button><div style="flex:1;font-weight:900">Görüşme özeti</div></div><div class="lbody">
+  <div style="text-align:center"><div style="font-size:58px">${c.av}</div><h2>${early?'Görüşme bitti':'Harika bir görüşmeydi! 🎉'}</h2><p class="muted" style="font-weight:700">⏱️ ${mmss(dur)} · ${k.ok}/${c.nq} cevap · ${k.first} ilk denemede${xp?` · +${xp} XP`:''}</p></div>
+  ${k.log.length?`<div class="card"><h3>Senin cevapların</h3>${k.log.map(x=>`<div class="clog"><div class="muted" style="font-size:14px">❓ ${esc(x.q)}</div><div>${x.ok?'✅':'⏭️'} <b>${esc(x.said||'—')}</b></div>${x.sample?`<div class="muted" style="font-size:14px">💡 Örnek: ${esc(x.sample)} <button class="chip" style="display:inline;padding:0 6px" onclick="speak(${esc(JSON.stringify(x.sample))})">🔊</button></div>`:''}</div>`).join('')}</div>`:''}
+  <div class="card"><h3>🤖 Serbest sohbetle devam et</h3><p class="muted" style="font-weight:600;margin:4px 0 10px">Aynı senaryoyu Claude ya da ChatGPT'nin sesli modunda gerçek bir sohbet olarak sürdür. Hazır komut seviyene göre ayarlı.</p><button class="btn blue" onclick="aiPrompt('${c.u}')">Komutu hazırla</button></div>
+  </div><div class="lfoot"><div style="display:flex;gap:10px"><button class="btn ghost" onclick="startCall('${c.u}')">↻ Tekrar ara</button><button class="btn" onclick="callExit()">Bitti</button></div></div></div>`;
+}
+function callExit(){if(CALLH){CALLH=false;try{history.back();}catch(e){}}TAB='practice';PSUB='calls';render();}
+
+/* ---------- Yapay zekâ komutu ---------- */
+function aiPromptText(c){
+  const ui=UNITS.findIndex(x=>x.id===c.u);
+  const words=shuffle((UITEMS[ui]||[]).filter(x=>x.kind==='w').map(x=>x.de)).slice(0,12);
+  return CALL_CFG.prompt(c,words);
+}
+function aiPrompt(u){
+  const c=callById(u);closeModal();
+  modal(`<h2 style="text-align:center">🤖 Yapay zekâyla konuş</h2>
+  <ol class="aisteps"><li>Komutu kopyala.</li><li>Claude ya da ChatGPT'yi aç, yeni bir sohbete yapıştırıp gönder.</li><li>Sesli mod düğmesine bas ve konuşmaya başla. Bitirince <b>"bitti"</b> de; Türkçe geri bildirim gelsin.</li></ol>
+  <textarea class="inp" id="aip" readonly style="min-height:170px;font-size:13px;font-weight:600">${esc(aiPromptText(c))}</textarea>
+  <button class="btn" onclick="aiCopy()">📋 Komutu kopyala</button>
+  <div class="aibtns"><a class="btn blue" href="https://claude.ai/new" target="_blank" rel="noopener">Claude'u aç</a><a class="btn blue" href="https://chatgpt.com/" target="_blank" rel="noopener">ChatGPT'yi aç</a></div>
+  <button class="btn ghost" onclick="closeModal()">Kapat</button>`);
+}
+function aiCopy(){
+  const t=$('#aip');if(!t)return;const ok=()=>toast('Kopyalandı ✅ Şimdi yapay zekâ uygulamasına yapıştır');
+  const old=()=>{t.removeAttribute('readonly');t.select();try{document.execCommand('copy');ok();}catch(e){toast('Kopyalanamadı; metni basılı tutup kopyala');}t.setAttribute('readonly','');};
+  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t.value).then(ok,old);else old();
+}
+/* ---- calls_de.js ---- */
+/* Görüntülü konuşma senaryoları · A1 Almanca (her ünite için bir tane) */
+const CALL_CFG={lang:'de-DE',minW:2,
+  sorry:[["Wie bitte?","Efendim?"],["Entschuldigung, noch einmal bitte.","Pardon, bir kez daha lütfen."]],
+  moveOn:["Kein Problem. Weiter!","Sorun değil. Devam!"],
+  prompt:(c,words)=>`Benimle Almanca konuşma pratiği yapmak için sesli bir rol yapma görüşmesi yap.
+Ben Emir, ana dilim Türkçe, Almanca seviyem A1 (yeni başlıyorum).
+
+Senaryo: ${c.goal}
+Sen ${c.who} rolündesin (${c.role}).
+
+Kurallar:
+- Sadece Almanca konuş. Çok basit kelimeler, kısa cümleler ve çoğunlukla Präsens kullan. Yavaş ve net konuş.
+- Her seferinde 1-2 kısa cümle kur ve tek bir basit soru sor. Amaç benim konuşmam.
+- Anlamazsam aynı şeyi daha basit kelimelerle tekrar söyle. İki kez üst üste anlamazsam kısa bir Türkçe ipucu verebilirsin.
+- Şu kelimeleri kullanmaya çalış: ${words.join(', ')}.
+- Konuşma sırasında beni düzeltme. Ben "bitti" dediğimde Türkçe geri bildirim ver: en önemli 3-5 hatam (doğru hâliyle), işime yarayacak 3 basit kalıp ve kısa bir genel değerlendirme.
+
+Şimdi rolüne gir ve beni selamlayarak görüşmeyi başlat.`};
+
+C({u:'u01',who:'Anna',av:'👩🏼',pitch:1.15,t:'Die neue Nachbarin',tr:'Yeni komşu',role:'yeni komşun',goal:'Apartmanın merdiveninde yeni komşun Anna ile karşılaşıyorsun. Selamlaş ve kendini tanıt.',lines:`
+Hallo! Ich bin Anna. Ich wohne hier oben. | Merhaba! Ben Anna. Burada üst katta oturuyorum.
+? Wie heißt du? | Adın ne?
+= emir, ich heiße, ich bin, mein name
+~ Ich heiße Emir. | Benim adım Emir.
++ Schön, dich kennenzulernen! | Seninle tanıştığıma memnun oldum!
+? Wie geht es dir? | Nasılsın?
+= gut, super, sehr gut, es geht, nicht so gut, danke
+~ Gut, danke. Und dir? | İyiyim, teşekkürler. Ya sen?
++ Mir geht es auch gut, danke. | Ben de iyiyim, teşekkürler.
+? Wohnst du auch hier? | Sen de burada mı oturuyorsun?
+= ja, nein
+~ Ja, ich wohne hier. | Evet, burada oturuyorum.
++ Super, dann sind wir Nachbarn! | Süper, o zaman komşuyuz!
+? Bist du neu hier? | Burada yeni misin?
+= ja, nein
+~ Ja, ich bin neu hier. | Evet, burada yeniyim.
++ Herzlich willkommen! | Hoş geldin!
+? Ich muss jetzt los. Tschüss! | Şimdi gitmem lazım. Hoşça kal!
+= tschüss, tschuess, bis bald, auf wiedersehen, ciao, bis dann, bis später
+~ Tschüss, bis bald! | Hoşça kal, görüşürüz!
++ Bis bald, Emir! | Görüşürüz, Emir!
+`});
+
+C({u:'u02',who:'Herr Weber',av:'👨🏻‍💼',pitch:0.85,t:'Anmeldung im Sprachkurs',tr:'Dil kursuna kayıt',role:'dil kursunun sekreteri',goal:'Dil kursuna kayıt oluyorsun. Sekreter Herr Weber senin bilgilerini soruyor (resmî "Sie" ile).',lines:`
+Guten Tag! Sie möchten sich für den Deutschkurs anmelden? | İyi günler! Almanca kursuna kayıt olmak istiyorsunuz?
+? Wie ist Ihr Name, bitte? | Adınız nedir, lütfen?
+= emir, mein name, ich heiße, ich bin
+~ Mein Name ist Emir Taç. | Benim adım Emir Taç.
++ Danke schön. | Çok teşekkürler.
+? Wie alt sind Sie? | Kaç yaşındasınız?
+= jahre, jahre alt
+~ Ich bin fünfundzwanzig Jahre alt. | Yirmi beş yaşındayım.
++ Gut. | İyi.
+? Wo wohnen Sie? | Nerede oturuyorsunuz?
+~ Ich wohne in Berlin. | Berlin'de oturuyorum.
++ Ah, hier in Berlin. Sehr gut. | Ah, burada, Berlin'de. Çok iyi.
+? Was sind Sie von Beruf? | Mesleğiniz ne?
+~ Ich bin Softwareentwickler. | Yazılım geliştiricisiyim.
++ Interessant! | İlginç!
+? Sind Sie verheiratet? | Evli misiniz?
+= ja, nein, ledig, verheiratet
+~ Nein, ich bin ledig. | Hayır, bekârım.
++ Danke. Der Kurs beginnt am Montag um neun Uhr. Bis Montag! | Teşekkürler. Kurs pazartesi saat dokuzda başlıyor. Pazartesi görüşmek üzere!
+`});
+
+C({u:'u03',who:'Lena',av:'👩🏽',pitch:1.12,t:'Die erste Kursstunde',tr:'Kursun ilk dersi',role:'kurstaki sınıf arkadaşın',goal:'Almanca kursunun ilk günü. Sınıf arkadaşın Lena nereli olduğunu ve hangi dilleri konuştuğunu soruyor.',lines:`
+Hallo, ich bin Lena. Ist hier noch frei? | Merhaba, ben Lena. Burası boş mu?
+? Woher kommst du? | Nerelisin?
+= türkei, tuerkei, istanbul, ankara, ich komme aus
+~ Ich komme aus der Türkei. | Türkiye'denim.
++ Aus der Türkei? Toll! Ich komme aus Spanien. | Türkiye'den mi? Harika! Ben İspanya'danım.
+? Welche Sprachen sprichst du? | Hangi dilleri konuşuyorsun?
+~ Ich spreche Türkisch, Englisch und ein bisschen Deutsch. | Türkçe, İngilizce ve biraz Almanca konuşuyorum.
++ Wow, drei Sprachen! | Vay, üç dil!
+? Wo wohnst du jetzt? | Şimdi nerede oturuyorsun?
+~ Ich wohne jetzt in Berlin. | Şimdi Berlin'de oturuyorum.
++ Ich auch! | Ben de!
+? Ist Deutsch schwer für dich? | Almanca senin için zor mu?
+= ja, nein, ein bisschen, sehr schwer, nicht so schwer
+~ Ja, ein bisschen, aber es macht Spaß. | Evet, biraz, ama eğlenceli.
++ Für mich auch! | Benim için de!
+? Möchtest du nach dem Kurs einen Kaffee trinken? | Kurstan sonra bir kahve içmek ister misin?
+= ja, gern, gerne, nein, leider nicht
+~ Ja, gern! | Evet, memnuniyetle!
++ Super! Bis später! | Süper! Sonra görüşürüz!
+`});
+
+C({u:'u04',who:'Frau Klein',av:'👩🏻‍💼',pitch:1.05,t:'Am Telefon',tr:'Telefonda',role:'bir şirketin müşteri hizmetleri çalışanı',goal:'Bir şirketi aradın. Müşteri hizmetlerinden Frau Klein senin numaranı ve adresini soruyor. Sayıları söyleme pratiği.',lines:`
+Guten Tag, hier ist Frau Klein von der Firma Mobil Plus. Wie kann ich Ihnen helfen? Ich brauche zuerst ein paar Daten. | İyi günler, ben Mobil Plus firmasından Frau Klein. Size nasıl yardımcı olabilirim? Önce birkaç bilgiye ihtiyacım var.
+? Wie ist Ihre Telefonnummer? | Telefon numaranız nedir?
+~ Meine Nummer ist null eins sieben sechs, zwei drei vier fünf sechs. | Numaram sıfır bir yedi altı, iki üç dört beş altı.
++ Danke. Ich wiederhole: null eins sieben sechs, zwei drei vier fünf sechs. | Teşekkürler. Tekrar ediyorum: sıfır bir yedi altı, iki üç dört beş altı.
+? Und wie ist Ihre Hausnummer? | Peki ev numaranız kaç?
+~ Meine Hausnummer ist zwölf. | Ev numaram on iki.
++ Zwölf, gut. | On iki, tamam.
+? Wie schreibt man Ihren Namen? | Adınız nasıl yazılıyor?
+= e m i r, emir
+~ E – M – I – R. | E – M – I – R.
++ Danke. | Teşekkürler.
+? Wie alt sind Sie? | Kaç yaşındasınız?
+= jahre
+~ Ich bin dreißig Jahre alt. | Otuz yaşındayım.
++ Gut, danke. | Tamam, teşekkürler.
+? Ihr Paket kommt am Freitag. Haben Sie noch eine Frage? | Paketiniz cuma günü geliyor. Başka sorunuz var mı?
+= nein, ja, danke, alles klar
+~ Nein, danke. Auf Wiederhören! | Hayır, teşekkürler. Hoşça kalın!
++ Auf Wiederhören! | Hoşça kalın! (telefonda)
+`});
+
+C({u:'u05',who:'Max',av:'🧑🏼',pitch:1.0,t:'Familienfotos',tr:'Aile fotoğrafları',role:'arkadaşın',goal:'Arkadaşın Max ile telefonundaki aile fotoğraflarına bakıyorsunuz. Aileni anlat.',lines:`
+Oh, sind das deine Familienfotos? Zeig mal! | Aa, bunlar aile fotoğrafların mı? Göster bakalım!
+? Hast du Geschwister? | Kardeşin var mı?
+= ja, nein, eine schwester, einen bruder, keine geschwister
+~ Ja, ich habe eine Schwester und einen Bruder. | Evet, bir kız kardeşim ve bir erkek kardeşim var.
++ Schön! Ich habe nur eine Schwester. | Güzel! Benim sadece bir kız kardeşim var.
+? Wie heißt deine Mutter? | Annenin adı ne?
+~ Meine Mutter heißt Ayşe. | Annemin adı Ayşe.
++ Ein schöner Name. | Güzel bir isim.
+? Was macht dein Vater? | Baban ne iş yapıyor?
+~ Mein Vater ist Lehrer. | Babam öğretmen.
++ Ah, mein Vater auch! | Aa, benim babam da!
+? Wo wohnt deine Familie? | Ailen nerede oturuyor?
+~ Meine Familie wohnt in Istanbul. | Ailem İstanbul'da oturuyor.
++ Istanbul ist so schön! | İstanbul çok güzel!
+? Hast du Kinder? | Çocuğun var mı?
+= ja, nein, keine kinder
+~ Nein, ich habe keine Kinder. | Hayır, çocuğum yok.
++ Ich auch nicht. Deine Familie ist sehr sympathisch! | Benim de yok. Ailen çok sempatik!
+`});
+
+C({u:'u06',who:'Julia',av:'👩🏻',pitch:1.15,t:'Auf der Party',tr:'Partide',role:'partide tanıştığın biri',goal:'Bir partide Julia ile tanışıyorsun. Mesleğinizden ve işinizden konuşuyorsunuz.',lines:`
+Hallo! Ich bin Julia. Bist du ein Freund von Tom? | Merhaba! Ben Julia. Tom'un arkadaşı mısın?
+? Was bist du von Beruf? | Mesleğin ne?
+~ Ich bin Softwareentwickler. | Yazılım geliştiricisiyim.
++ Oh, interessant! Ich bin Ärztin. | Aa, ilginç! Ben doktorum.
+? Wo arbeitest du? | Nerede çalışıyorsun?
+~ Ich arbeite bei einer Firma in Berlin. | Berlin'de bir firmada çalışıyorum.
++ Ich arbeite im Krankenhaus. | Ben hastanede çalışıyorum.
+? Arbeitest du gern? | Çalışmayı seviyor musun?
+= ja, nein, sehr gern, nicht so gern
+~ Ja, ich arbeite sehr gern. | Evet, çalışmayı çok seviyorum.
++ Das ist super! | Bu süper!
+? Wie viele Stunden arbeitest du pro Woche? | Haftada kaç saat çalışıyorsun?
+= stunden
+~ Ich arbeite vierzig Stunden pro Woche. | Haftada kırk saat çalışıyorum.
++ Ich auch, manchmal mehr. | Ben de, bazen daha fazla.
+? Arbeitest du auch am Wochenende? | Hafta sonu da çalışıyor musun?
+= ja, nein, manchmal, nie
+~ Nein, am Wochenende habe ich frei. | Hayır, hafta sonu boşum.
++ Du hast Glück! Komm, wir holen etwas zu trinken. | Şanslısın! Gel, bir şeyler içelim.
+`});
+
+C({u:'u07',who:'Frau Schmidt',av:'👩🏻‍🏫',pitch:1.05,t:'Im Deutschkurs',tr:'Almanca kursunda',role:'Almanca öğretmenin',goal:'Almanca dersindesin. Öğretmenin Frau Schmidt sana kurs ve okulla ilgili sorular soruyor.',lines:`
+Guten Morgen! Heute sprechen wir über den Kurs. | Günaydın! Bugün kurs hakkında konuşuyoruz.
+? Warum lernst du Deutsch? | Neden Almanca öğreniyorsun?
+~ Ich lerne Deutsch für meine Arbeit. | İşim için Almanca öğreniyorum.
++ Sehr gut! | Çok iyi!
+? Wie lange lernst du schon Deutsch? | Ne zamandır Almanca öğreniyorsun?
+= monat, monate, woche, wochen, jahr
+~ Ich lerne seit drei Monaten Deutsch. | Üç aydır Almanca öğreniyorum.
++ Du sprichst schon gut! | Şimdiden iyi konuşuyorsun!
+? Was ist in deiner Tasche? | Çantanda ne var?
+~ In meiner Tasche sind ein Buch, ein Heft und ein Kuli. | Çantamda bir kitap, bir defter ve bir tükenmez kalem var.
++ Gut, dann kannst du mitschreiben. | Güzel, o zaman not alabilirsin.
+? Was machst du gern im Kurs? | Kursta ne yapmayı seviyorsun?
+~ Ich spreche gern und ich höre gern Dialoge. | Konuşmayı ve diyalog dinlemeyi seviyorum.
++ Prima! | Harika!
+? Machst du deine Hausaufgaben? | Ödevlerini yapıyor musun?
+= ja, nein, immer, manchmal
+~ Ja, ich mache sie immer am Abend. | Evet, onları hep akşamları yapıyorum.
++ Wunderbar. Dann öffnet bitte das Buch auf Seite zwölf! | Harika. O zaman lütfen kitabı on ikinci sayfada açın!
+`});
+
+C({u:'u08',who:'Max',av:'🧑🏼',pitch:1.0,t:'Was isst du gern?',tr:'Ne yemeyi seversin?',role:'arkadaşın',goal:'Arkadaşın Max akşam yemeği için alışveriş listesi yapıyor. Neleri sevip sevmediğini anlat.',lines:`
+Ich koche heute Abend für uns. Aber was magst du eigentlich? | Bu akşam ikimize yemek yapıyorum. Ama sen aslında ne seviyorsun?
+? Was isst du gern? | Ne yemeyi seversin?
+~ Ich esse gern Reis, Gemüse und Hähnchen. | Pilav, sebze ve tavuk yemeyi severim.
++ Lecker! | Lezzetli!
+? Magst du Fisch? | Balık sever misin?
+= ja, nein, sehr gern, nicht so gern
+~ Ja, ich esse sehr gern Fisch. | Evet, balık yemeyi çok severim.
++ Gut, dann mache ich Fisch. | Tamam, o zaman balık yaparım.
+? Was isst du nicht gern? | Neyi yemeyi sevmezsin?
+~ Ich esse nicht gern Pilze. | Mantar yemeyi sevmem.
++ Okay, keine Pilze. | Tamam, mantar yok.
+? Was trinkst du zum Essen? | Yemekte ne içersin?
+~ Ich trinke Wasser oder Ayran. | Su ya da ayran içerim.
++ Ayran? Das kenne ich nicht! | Ayran mı? Onu bilmiyorum!
+? Was isst man in der Türkei zum Frühstück? | Türkiye'de kahvaltıda ne yenir?
+~ Man isst Brot, Käse, Oliven, Tomaten und Eier. | Ekmek, peynir, zeytin, domates ve yumurta yenir.
++ Das klingt fantastisch! Bis heute Abend! | Kulağa harika geliyor! Akşam görüşürüz!
+`});
+
+C({u:'u09',who:'Kellner',av:'🧑🏽‍🍳',pitch:0.9,t:'Im Café',tr:'Kafede',role:'kafede garson',goal:'Bir kafedesin. Garson siparişini alıyor. Sipariş ver ve hesabı öde.',lines:`
+Guten Tag! Hier ist die Karte. | İyi günler! Buyurun menü.
+? Was möchten Sie trinken? | Ne içmek istersiniz?
+~ Ich möchte einen Kaffee, bitte. | Bir kahve istiyorum, lütfen.
++ Gern. | Memnuniyetle.
+? Mit Milch und Zucker? | Sütlü ve şekerli mi?
+= ja, nein, mit milch, ohne zucker, ohne milch, mit zucker, schwarz
+~ Mit Milch, aber ohne Zucker, bitte. | Sütlü ama şekersiz, lütfen.
++ Kein Problem. | Sorun değil.
+? Möchten Sie auch etwas essen? | Bir şey de yemek ister misiniz?
+= ja, nein, kuchen, gern, danke
+~ Ja, ein Stück Kuchen, bitte. | Evet, bir dilim kek, lütfen.
++ Wir haben heute Apfelkuchen. | Bugün elmalı kekimiz var.
+? Möchten Sie noch etwas? | Başka bir şey ister misiniz?
+= nein, danke, das ist alles, ja
+~ Nein, danke. Das ist alles. | Hayır, teşekkürler. Hepsi bu.
++ So, bitte schön: ein Kaffee und ein Apfelkuchen. | Buyurun: bir kahve ve bir elmalı kek.
+? Das macht sieben Euro fünfzig. Zahlen Sie bar oder mit Karte? | Toplam yedi euro elli. Nakit mi kartla mı ödüyorsunuz?
+= bar, mit karte, karte
+~ Mit Karte, bitte. Stimmt so. | Kartla, lütfen. Üstü kalsın.
++ Vielen Dank! Einen schönen Tag noch! | Çok teşekkürler! İyi günler!
+`});
+
+C({u:'u10',who:'Verkäuferin',av:'👩🏼‍🌾',pitch:1.1,t:'Auf dem Markt',tr:'Pazarda',role:'pazarda satıcı',goal:'Pazarda meyve ve sebze alıyorsun. Satıcıyla konuş, miktar söyle ve öde.',lines:`
+Guten Morgen! Heute ist alles frisch! | Günaydın! Bugün her şey taze!
+? Was darf es sein? | Ne alırsınız?
+~ Ich hätte gern Tomaten, bitte. | Domates almak istiyorum, lütfen.
++ Gern, die Tomaten sind heute sehr gut. | Memnuniyetle, domatesler bugün çok güzel.
+? Wie viel möchten Sie? | Ne kadar istiyorsunuz?
+= kilo, gramm, ein kilo, ein halbes kilo, pfund
+~ Ein Kilo, bitte. | Bir kilo, lütfen.
++ Ein Kilo Tomaten. | Bir kilo domates.
+? Sonst noch etwas? | Başka bir şey?
+= ja, nein, äpfel, aepfel, danke, das ist alles
+~ Ja, sechs Äpfel und eine Gurke, bitte. | Evet, altı elma ve bir salatalık, lütfen.
++ Bitte schön. | Buyurun.
+? Brauchen Sie eine Tüte? | Poşet ister misiniz?
+= ja, nein, danke, ich habe eine tasche
+~ Nein, danke. Ich habe eine Tasche. | Hayır, teşekkürler. Çantam var.
++ Sehr gut! | Çok güzel!
+? Das macht sechs Euro zwanzig. | Toplam altı euro yirmi.
+= bitte, hier, bitte schön, danke
+~ Hier, bitte. Zehn Euro. | Buyurun. On euro.
++ Und drei Euro achtzig zurück. Danke und schönes Wochenende! | Üç euro seksen de para üstü. Teşekkürler, iyi hafta sonları!
+`});
+
+C({u:'u11',who:'Lena',av:'👩🏽',pitch:1.12,t:'Dein Tag',tr:'Senin günün',role:'kurstaki arkadaşın',goal:'Kurstaki arkadaşın Lena günlük rutinini merak ediyor. Saatleri kullanarak gününü anlat.',lines:`
+Du bist immer so pünktlich! Wie sieht eigentlich dein Tag aus? | Hep çok dakiksin! Aslında günün nasıl geçiyor?
+? Wann stehst du auf? | Ne zaman kalkıyorsun?
+= uhr, halb, um
+~ Ich stehe um sieben Uhr auf. | Saat yedide kalkıyorum.
++ So früh! | Bu kadar erken mi!
+? Was machst du am Morgen? | Sabahları ne yapıyorsun?
+~ Ich dusche, frühstücke und fahre dann zur Arbeit. | Duş alıyorum, kahvaltı yapıyorum ve sonra işe gidiyorum.
++ Wie ich! | Benim gibi!
+? Wann isst du zu Mittag? | Öğle yemeğini ne zaman yiyorsun?
+= uhr, halb, um, mittag
+~ Ich esse um halb eins zu Mittag. | Saat yarımda öğle yemeği yiyorum.
++ Aha. | Hıı.
+? Was machst du am Abend? | Akşamları ne yapıyorsun?
+~ Am Abend koche ich und lerne Deutsch. | Akşamları yemek yapıyorum ve Almanca çalışıyorum.
++ Fleißig! | Çalışkansın!
+? Wann gehst du ins Bett? | Ne zaman yatıyorsun?
+= uhr, halb, um, mitternacht
+~ Ich gehe um elf Uhr ins Bett. | Saat on birde yatıyorum.
++ Ich auch. Dann bis morgen um neun! | Ben de. O zaman yarın dokuzda görüşürüz!
+`});
+
+C({u:'u12',who:'Praxis Dr. Berg',av:'👩🏻‍⚕️',pitch:1.08,t:'Einen Termin machen',tr:'Randevu almak',role:'doktor muayenehanesinde resepsiyon görevlisi',goal:'Doktordan randevu almak için muayenehaneyi arıyorsun. Gün ve saat konuşun.',lines:`
+Praxis Dr. Berg, guten Tag! Was kann ich für Sie tun? | Dr. Berg muayenehanesi, iyi günler! Sizin için ne yapabilirim?
+? Möchten Sie einen Termin? | Randevu mu istiyorsunuz?
+= ja, ja bitte, einen termin
+~ Ja, ich möchte einen Termin, bitte. | Evet, bir randevu istiyorum, lütfen.
++ Gern. | Memnuniyetle.
+? Wann haben Sie Zeit? | Ne zaman vaktiniz var?
+= montag, dienstag, mittwoch, donnerstag, freitag, morgen, vormittag, nachmittag
+~ Ich habe am Dienstag Zeit. | Salı günü vaktim var.
++ Am Dienstag… einen Moment. | Salı günü… bir dakika.
+? Geht es am Dienstag um zehn Uhr? | Salı saat onda olur mu?
+= ja, nein, das geht, gut, passt, leider nicht
+~ Ja, das geht. | Evet, olur.
++ Prima. | Harika.
+? Wie ist Ihr Name, bitte? | Adınız nedir, lütfen?
+= emir, mein name, ich heiße
+~ Mein Name ist Emir Taç. | Benim adım Emir Taç.
++ Danke, Herr Taç. | Teşekkürler, Bay Taç.
+? Bitte bringen Sie Ihre Versichertenkarte mit. Ist das okay? | Lütfen sağlık sigortası kartınızı getirin. Tamam mı?
+= ja, okay, gut, natürlich, natuerlich, alles klar
+~ Ja, natürlich. Vielen Dank! | Evet, tabii. Çok teşekkürler!
++ Gern. Bis Dienstag, auf Wiederhören! | Rica ederim. Salıya kadar, hoşça kalın!
+`});
+
+C({u:'u13',who:'Oma',av:'👵🏻',pitch:1.2,t:'Deine neue Wohnung',tr:'Yeni evin',role:'tanıdığın yaşlı Alman komşu teyze',goal:'Komşu teyze yeni evini merak ediyor. Evini, odalarını ve kirayı anlat.',lines:`
+Na, mein Junge, du hast eine neue Wohnung? Erzähl mal! | Eee evladım, yeni bir evin mi var? Anlat bakalım!
+? Wie groß ist deine Wohnung? | Evin ne kadar büyük?
+= quadratmeter, groß, gross, klein, nicht so groß
+~ Sie ist sechzig Quadratmeter groß. | Altmış metrekare.
++ Das ist schön. | Bu güzel.
+? Wie viele Zimmer hat sie? | Kaç odası var?
+= zimmer
+~ Sie hat zwei Zimmer, eine Küche und ein Bad. | İki odası, bir mutfağı ve bir banyosu var.
++ Und hat sie einen Balkon? | Balkonu da var mı?
+? Was ist in deinem Zimmer? | Odanda ne var?
+~ In meinem Zimmer sind ein Bett, ein Schrank und ein Schreibtisch. | Odamda bir yatak, bir dolap ve bir çalışma masası var.
++ Sehr praktisch. | Çok kullanışlı.
+? Ist die Miete teuer? | Kira pahalı mı?
+= ja, nein, sehr teuer, nicht so teuer, billig, euro
+~ Ja, die Miete ist ein bisschen teuer. Sie kostet siebenhundert Euro. | Evet, kira biraz pahalı. Yedi yüz euro.
++ Ach, alles ist so teuer heute! | Ah, bugün her şey çok pahalı!
+? Gefällt dir die Wohnung? | Evi beğeniyor musun?
+= ja, nein, sehr, gut
+~ Ja, sie gefällt mir sehr gut. Sie ist hell und ruhig. | Evet, çok beğeniyorum. Aydınlık ve sakin.
++ Wie schön! Dann komme ich mal zum Kaffee vorbei. | Ne güzel! O zaman bir gün kahveye uğrarım.
+`});
+
+C({u:'u14',who:'Tourist',av:'🧔🏽',pitch:0.92,t:'Wo ist der Bahnhof?',tr:'Tren istasyonu nerede?',role:'yol soran turist',goal:'Sokakta bir turist sana yol soruyor. Ona yol tarif et (geradeaus, links, rechts).',lines:`
+Entschuldigung! Können Sie mir helfen? Ich bin nicht von hier. | Affedersiniz! Bana yardım edebilir misiniz? Buralı değilim.
+? Wo ist der Bahnhof, bitte? | Tren istasyonu nerede, lütfen?
+= geradeaus, links, rechts, gehen sie
+~ Gehen Sie geradeaus und dann die zweite Straße links. | Düz gidin, sonra ikinci sokaktan sola.
++ Geradeaus und dann links. Danke! | Düz ve sonra sola. Teşekkürler!
+? Ist das weit? | Uzak mı?
+= nein, ja, nicht weit, minuten, sehr weit
+~ Nein, das ist nicht weit. Nur fünf Minuten zu Fuß. | Hayır, uzak değil. Yürüyerek sadece beş dakika.
++ Super. | Süper.
+? Gibt es hier eine Apotheke? | Burada eczane var mı?
+= ja, nein, gegenüber, neben, links, rechts
+~ Ja, die Apotheke ist gegenüber vom Supermarkt. | Evet, eczane süpermarketin karşısında.
++ Ah, ich sehe sie. | Aa, görüyorum.
+? Und wo kann ich hier etwas essen? | Peki burada nerede bir şey yiyebilirim?
+~ Das Restaurant neben der Post ist sehr gut. | Postanenin yanındaki restoran çok iyi.
++ Prima, danke für den Tipp. | Harika, ipucu için teşekkürler.
+? Vielen Dank für Ihre Hilfe! | Yardımınız için çok teşekkürler!
+= bitte, gern, gerne, kein problem, bitte schön
+~ Bitte schön! Gute Reise! | Rica ederim! İyi yolculuklar!
++ Tschüss! | Hoşça kalın!
+`});
+
+C({u:'u15',who:'Schalter',av:'🧑🏾‍💼',pitch:0.9,t:'Eine Fahrkarte kaufen',tr:'Bilet almak',role:'tren istasyonunda gişe görevlisi',goal:'Tren istasyonunda bilet alıyorsun. Nereye, ne zaman ve nasıl gideceğini söyle.',lines:`
+Guten Tag! Was kann ich für Sie tun? | İyi günler! Sizin için ne yapabilirim?
+? Wohin möchten Sie fahren? | Nereye gitmek istiyorsunuz?
+= nach, hamburg, münchen, muenchen, köln, koeln, frankfurt
+~ Ich möchte nach Hamburg fahren. | Hamburg'a gitmek istiyorum.
++ Nach Hamburg, gern. | Hamburg'a, memnuniyetle.
+? Einfach oder hin und zurück? | Tek yön mü gidiş dönüş mü?
+= einfach, hin und zurück, hin und zurueck
+~ Hin und zurück, bitte. | Gidiş dönüş, lütfen.
++ Gut. | Tamam.
+? Wann möchten Sie fahren? | Ne zaman gitmek istiyorsunuz?
+= morgen, heute, montag, dienstag, mittwoch, donnerstag, freitag, samstag, sonntag, uhr
+~ Morgen früh, so um acht Uhr. | Yarın sabah, saat sekiz gibi.
++ Um acht Uhr zwölf fährt ein ICE. | Sekizi on iki geçe bir ICE kalkıyor.
+? Erste oder zweite Klasse? | Birinci sınıf mı ikinci sınıf mı?
+= erste, zweite
+~ Zweite Klasse, bitte. | İkinci sınıf, lütfen.
++ Das kostet neunundsiebzig Euro. | Bu yetmiş dokuz euro.
+? Von welchem Gleis fährt der Zug? Das ist Gleis sieben. Alles klar? | Tren hangi perondan kalkıyor? Yedinci peron. Anlaşıldı mı?
+= ja, alles klar, gleis sieben, danke
+~ Ja, alles klar. Gleis sieben. Danke schön! | Evet, anlaşıldı. Yedinci peron. Çok teşekkürler!
++ Gute Reise! | İyi yolculuklar!
+`});
+
+C({u:'u16',who:'Tim',av:'🧑🏻',pitch:1.0,t:'Freizeit und Hobbys',tr:'Boş zaman ve hobiler',role:'arkadaşın',goal:'Arkadaşın Tim hafta sonu için plan yapmak istiyor. Hobilerini anlat ve bir buluşma ayarla.',lines:`
+Hey Emir! Ich habe am Wochenende frei. Machen wir etwas zusammen? | Selam Emir! Hafta sonu boşum. Birlikte bir şey yapalım mı?
+? Was machst du gern in deiner Freizeit? | Boş zamanında ne yapmayı seversin?
+~ Ich spiele gern Fußball und ich lese gern. | Futbol oynamayı ve kitap okumayı severim.
++ Fußball? Super, ich auch! | Futbol mu? Süper, ben de!
+? Spielst du ein Instrument? | Bir enstrüman çalıyor musun?
+= ja, nein, gitarre, klavier, leider nicht
+~ Nein, leider nicht. Aber ich höre gern Musik. | Hayır, maalesef. Ama müzik dinlemeyi severim.
++ Ich spiele ein bisschen Gitarre. | Ben biraz gitar çalıyorum.
+? Wie oft machst du Sport? | Ne sıklıkla spor yapıyorsun?
+= mal, jeden tag, nie, manchmal, oft, selten
+~ Ich mache zweimal pro Woche Sport. | Haftada iki kez spor yapıyorum.
++ Sehr gut. | Çok iyi.
+? Gehen wir am Samstag ins Kino? | Cumartesi sinemaya gidelim mi?
+= ja, gern, gerne, gute idee, nein, leider
+~ Ja, gern! Das ist eine gute Idee. | Evet, memnuniyetle! Bu iyi bir fikir.
++ Toll! | Harika!
+? Um wie viel Uhr treffen wir uns? | Saat kaçta buluşalım?
+= uhr, halb, um
+~ Um sieben Uhr vor dem Kino. | Saat yedide sinemanın önünde.
++ Perfekt! Bis Samstag! | Mükemmel! Cumartesi görüşürüz!
+`});
+
+C({u:'u17',who:'Verkäuferin',av:'👩🏻‍🦰',pitch:1.12,t:'Im Kleidergeschäft',tr:'Giyim mağazasında',role:'giyim mağazasında satıcı',goal:'Bir giyim mağazasında pantolon arıyorsun. Satıcıyla beden, renk ve fiyat konuş.',lines:`
+Hallo! Kann ich Ihnen helfen? | Merhaba! Size yardımcı olabilir miyim?
+? Was suchen Sie? | Ne arıyorsunuz?
+= hose, jacke, hemd, pullover, schuhe, t-shirt, kleid
+~ Ich suche eine Hose. | Bir pantolon arıyorum.
++ Die Hosen sind hier. | Pantolonlar burada.
+? Welche Größe haben Sie? | Bedeniniz kaç?
+= größe, groesse, s, m, l, xl, achtundvierzig, fünfzig
+~ Ich habe Größe M. | Bedenim M.
++ Gut, M. | Tamam, M.
+? Welche Farbe möchten Sie? | Hangi rengi istersiniz?
+= schwarz, blau, grau, weiß, weiss, braun, grün, gruen, rot
+~ Ich möchte eine blaue Hose, bitte. | Mavi bir pantolon istiyorum, lütfen.
++ Hier ist eine blaue Hose in M. Die Kabine ist dort. | Buyurun, M beden mavi bir pantolon. Kabin orada.
+? Und? Passt die Hose? | Eee? Pantolon oldu mu?
+= ja, nein, passt, zu groß, zu klein, zu lang, zu kurz
+~ Ja, sie passt gut. Wie viel kostet sie? | Evet, iyi oldu. Ne kadar?
++ Sie kostet neunundvierzig Euro. | Kırk dokuz euro.
+? Nehmen Sie die Hose? | Pantolonu alıyor musunuz?
+= ja, nein, ich nehme, ich nehme sie, zu teuer
+~ Ja, ich nehme sie. | Evet, alıyorum.
++ Sehr gut. Kommen Sie bitte mit zur Kasse. | Çok güzel. Lütfen benimle kasaya gelin.
+`});
+
+C({u:'u18',who:'Lena',av:'👩🏽',pitch:1.12,t:'Wie ist das Wetter?',tr:'Hava nasıl?',role:'tatildeki arkadaşın',goal:'Tatildeki arkadaşın Lena görüntülü arıyor. Hava durumunu ve mevsimleri konuşun.',lines:`
+Hallo Emir! Ich bin in Italien. Hier ist es so schön warm! | Merhaba Emir! İtalya'dayım. Burası çok güzel sıcak!
+? Wie ist das Wetter bei dir? | Senin orada hava nasıl?
+= regnet, sonnig, kalt, warm, heiß, heiss, windig, bewölkt, bewoelkt, schneit
+~ Bei mir regnet es und es ist kalt. | Bende yağmur yağıyor ve hava soğuk.
++ Oh nein, du Armer! | Olamaz, zavallı!
+? Wie viel Grad sind es? | Kaç derece?
+= grad
+~ Es sind nur zehn Grad. | Sadece on derece.
++ Hier sind es achtundzwanzig Grad! | Burada yirmi sekiz derece!
+? Welche Jahreszeit magst du am liebsten? | En çok hangi mevsimi seviyorsun?
+= sommer, winter, frühling, fruehling, herbst
+~ Ich mag den Sommer am liebsten. | En çok yazı seviyorum.
++ Ich auch! | Ben de!
+? Was machst du, wenn es regnet? | Yağmur yağınca ne yaparsın?
+~ Ich bleibe zu Hause und lese ein Buch. | Evde kalıp kitap okurum.
++ Gemütlich! | Rahat!
+? Schneit es in deiner Stadt im Winter? | Şehrinde kışın kar yağar mı?
+= ja, nein, manchmal, selten, oft
+~ Ja, manchmal schneit es im Januar. | Evet, ocakta bazen kar yağar.
++ Schön! Okay, ich gehe jetzt an den Strand. Ciao! | Güzel! Tamam, şimdi plaja gidiyorum. Hoşça kal!
+`});
+
+C({u:'u19',who:'Dr. Wolf',av:'👨🏻‍⚕️',pitch:0.85,t:'Beim Arzt',tr:'Doktorda',role:'doktor',goal:'Hastasın ve doktordasın. Doktora neren ağrıdığını ve ne zamandan beri hasta olduğunu anlat.',lines:`
+Guten Tag, Herr Taç. Bitte setzen Sie sich. | İyi günler Bay Taç. Lütfen oturun.
+? Was fehlt Ihnen? | Neyiniz var?
+= kopf, kopfschmerzen, hals, halsschmerzen, bauch, fieber, husten, schnupfen, tut weh
+~ Ich habe Kopfschmerzen und Halsschmerzen. | Başım ve boğazım ağrıyor.
++ Oh, das tut mir leid. | Ah, buna üzüldüm.
+? Seit wann haben Sie das? | Ne zamandan beri böyle?
+= seit, tagen, gestern, montag, woche
+~ Seit drei Tagen. | Üç gündür.
++ Aha. | Anladım.
+? Haben Sie Fieber? | Ateşiniz var mı?
+= ja, nein, ein bisschen, grad
+~ Ja, ich habe ein bisschen Fieber. | Evet, biraz ateşim var.
++ Ich höre Sie mal ab. | Sizi bir dinleyeyim.
+? Nehmen Sie Medikamente? | İlaç alıyor musunuz?
+= ja, nein, tabletten, keine
+~ Nein, ich nehme keine Medikamente. | Hayır, ilaç almıyorum.
++ Gut. Ich schreibe Ihnen ein Rezept. | Tamam. Size bir reçete yazıyorum.
+? Sie brauchen viel Ruhe. Können Sie drei Tage zu Hause bleiben? | Çok dinlenmeye ihtiyacınız var. Üç gün evde kalabilir misiniz?
+= ja, nein, ich kann, kein problem, natürlich, natuerlich
+~ Ja, das geht. Brauche ich eine Krankmeldung? | Evet, olur. Rapor gerekiyor mu?
++ Ja, hier ist Ihre Krankmeldung. Gute Besserung! | Evet, buyurun raporunuz. Geçmiş olsun!
+`});
+
+C({u:'u20',who:'Sophie',av:'👱🏻‍♀️',pitch:1.15,t:'Die Einladung',tr:'Davet',role:'arkadaşın',goal:'Arkadaşın Sophie seni doğum günü partisine davet ediyor. Daveti kabul et ve kutlamalar hakkında konuş.',lines:`
+Hallo Emir! Ich habe am Samstag Geburtstag und mache eine Party. | Merhaba Emir! Cumartesi doğum günüm var ve bir parti veriyorum.
+? Kommst du zu meiner Party? | Partime geliyor musun?
+= ja, gern, gerne, natürlich, natuerlich, leider nicht, nein
+~ Ja, gern! Vielen Dank für die Einladung. | Evet, memnuniyetle! Davet için çok teşekkürler.
++ Super, ich freue mich! | Süper, sevindim!
+? Kannst du etwas mitbringen? | Bir şey getirebilir misin?
+~ Ja, ich bringe einen Kuchen mit. | Evet, bir kek getiririm.
++ Oh, lecker! | Ah, lezzetli!
+? Wann hast du Geburtstag? | Senin doğum günün ne zaman?
+= im, am, januar, februar, märz, maerz, april, mai, juni, juli, august, september, oktober, november, dezember
+~ Ich habe im Mai Geburtstag. | Mayısta doğum günüm var.
++ Dann feiern wir im Mai bei dir! | O zaman mayısta sende kutlarız!
+? Wie feierst du deinen Geburtstag? | Doğum gününü nasıl kutlarsın?
+~ Ich gehe mit Freunden essen. | Arkadaşlarımla yemeğe giderim.
++ Das ist schön. | Bu güzel.
+? Feiert man in der Türkei auch Silvester? | Türkiye'de de yılbaşı kutlanır mı?
+= ja, nein, natürlich, natuerlich
+~ Ja, viele Leute feiern Silvester mit der Familie. | Evet, birçok insan yılbaşını aileyle kutlar.
++ Wie in Deutschland! Also, bis Samstag um acht! | Almanya'daki gibi! O zaman cumartesi saat sekizde görüşürüz!
+`});
+
+C({u:'u21',who:'Paul',av:'👨🏼',pitch:0.9,t:'Ein Anruf im Büro',tr:'Ofise gelen telefon',role:'iş arkadaşını arayan bir müşteri',goal:'Ofistesin ve telefon çalıyor. Arayan kişi iş arkadaşın Frau Berg\'i istiyor ama o yok. Mesaj al.',lines:`
+Guten Tag, hier spricht Paul Neumann von der Firma Tech AG. | İyi günler, ben Tech AG firmasından Paul Neumann.
+? Kann ich bitte mit Frau Berg sprechen? | Frau Berg ile görüşebilir miyim, lütfen?
+= leider, nicht da, nicht im büro, nicht im buero, tut mir leid
+~ Tut mir leid, Frau Berg ist leider nicht da. | Üzgünüm, Frau Berg maalesef burada değil.
++ Oh, schade. | Ah, ne yazık.
+? Wann ist sie wieder da? | Ne zaman geri gelir?
+= morgen, heute, nachmittag, montag, uhr, später, spaeter
+~ Sie ist morgen wieder da. | Yarın tekrar burada olacak.
++ Ah, morgen. | Aa, yarın.
+? Kann ich eine Nachricht hinterlassen? | Bir mesaj bırakabilir miyim?
+= ja, natürlich, natuerlich, gern, gerne, klar
+~ Ja, natürlich. | Evet, tabii.
++ Sie soll mich bitte zurückrufen. | Beni geri arasın, lütfen.
+? Haben Sie meine Telefonnummer? | Telefon numaram sizde var mı?
+= nein, ja, wie ist
+~ Nein. Wie ist Ihre Nummer, bitte? | Hayır. Numaranız nedir, lütfen?
++ Null drei null, zwei zwei, vier vier, sechs sechs. | Sıfır üç sıfır, iki iki, dört dört, altı altı.
+? Haben Sie alles notiert? | Her şeyi not ettiniz mi?
+= ja, alles klar, ich habe
+~ Ja, alles klar. Ich gebe ihr die Nachricht. | Evet, tamam. Mesajı ona iletirim.
++ Vielen Dank! Auf Wiederhören! | Çok teşekkürler! Hoşça kalın!
+`});
+
+C({u:'u22',who:'Max',av:'🧑🏼',pitch:1.0,t:'Am Montagmorgen',tr:'Pazartesi sabahı',role:'arkadaşın',goal:'Pazartesi sabahı arkadaşın Max hafta sonunu soruyor. Perfekt (geçmiş zaman) kullanarak anlat.',lines:`
+Guten Morgen! Na, wie war dein Wochenende? | Günaydın! Eee, hafta sonun nasıldı?
+? Was hast du am Wochenende gemacht? | Hafta sonu ne yaptın?
+= habe, bin, gemacht, gegangen, gefahren, getroffen
+~ Ich habe Freunde getroffen und bin ins Kino gegangen. | Arkadaşlarımla buluştum ve sinemaya gittim.
++ Oh, schön! | Aa, güzel!
+? Welchen Film hast du gesehen? | Hangi filmi izledin?
+= film, gesehen, komödie, komoedie, krimi, actionfilm
+~ Ich habe eine Komödie gesehen. | Bir komedi izledim.
++ War sie lustig? | Komik miydi?
+? Was hast du gegessen? | Ne yedin?
+= gegessen, habe, pizza, döner, doener
+~ Wir haben Pizza gegessen. | Pizza yedik.
++ Lecker! | Lezzetli!
+? Hast du auch Deutsch gelernt? | Almanca da çalıştın mı?
+= ja, nein, habe, gelernt, ein bisschen
+~ Ja, ich habe am Sonntag zwei Stunden gelernt. | Evet, pazar günü iki saat çalıştım.
++ Sehr fleißig! | Çok çalışkansın!
+? Wann bist du nach Hause gekommen? | Eve ne zaman geldin?
+= bin, gekommen, uhr, spät, spaet
+~ Ich bin um elf Uhr nach Hause gekommen. | Saat on birde eve geldim.
++ Ich bin erst um zwei gekommen! Ich bin so müde… | Ben ancak ikide geldim! Çok yorgunum…
+`});
+
+C({u:'u23',who:'Clara',av:'👩🏻',pitch:1.15,t:'Urlaubspläne',tr:'Tatil planları',role:'iş arkadaşın',goal:'İş arkadaşın Clara yaz tatili planlarını soruyor. Nereye, nasıl ve ne kadar süre gideceğini anlat.',lines:`
+Bald ist Sommer! Hast du schon Urlaubspläne? | Yakında yaz! Tatil planın var mı?
+? Wohin fährst du in den Ferien? | Tatilde nereye gidiyorsun?
+= nach, in die, ans meer, in die berge, türkei, tuerkei, spanien, italien
+~ Ich fahre in die Türkei, nach Antalya. | Türkiye'ye, Antalya'ya gidiyorum.
++ Toll! Da ist es im Sommer sehr heiß. | Harika! Orası yazın çok sıcak.
+? Wie fährst du dorthin? | Oraya nasıl gidiyorsun?
+= flugzeug, fliege, auto, zug, bus
+~ Ich fliege mit dem Flugzeug. | Uçakla gidiyorum.
++ Das geht schnell. | Bu hızlı olur.
+? Wo schläfst du dort? | Orada nerede kalıyorsun?
+= hotel, bei, familie, freunden, ferienwohnung
+~ Ich schlafe bei meiner Familie. | Ailemin yanında kalıyorum.
++ Wie praktisch! | Ne kullanışlı!
+? Was möchtest du dort machen? | Orada ne yapmak istiyorsun?
+~ Ich möchte schwimmen, am Strand liegen und viel essen. | Yüzmek, kumsalda uzanmak ve bolca yemek istiyorum.
++ Das klingt perfekt. | Kulağa mükemmel geliyor.
+? Wie lange bleibst du? | Ne kadar kalıyorsun?
+= woche, wochen, tage, tagen, monat
+~ Ich bleibe zwei Wochen. | İki hafta kalıyorum.
++ Schön! Schick mir eine Postkarte! | Güzel! Bana bir kartpostal gönder!
+`});
+
+C({u:'u24',who:'Bürgeramt',av:'👩🏼‍💼',pitch:1.0,t:'Auf dem Bürgeramt',tr:'Nüfus müdürlüğünde',role:'nüfus müdürlüğünde memur',goal:'Yeni adresini kaydettirmek için Bürgeramt\'tasın. Memur formu doldurmak için bilgilerini soruyor.',lines:`
+Guten Tag. Sie möchten sich anmelden? Ich brauche ein paar Informationen. | İyi günler. Adres kaydı mı yaptırmak istiyorsunuz? Birkaç bilgiye ihtiyacım var.
+? Wie ist Ihr Familienname? | Soyadınız nedir?
+= taç, tac, mein familienname, mein nachname
+~ Mein Familienname ist Taç. | Soyadım Taç.
++ Und Ihr Vorname ist Emir, richtig? | Adınız da Emir, değil mi?
+? Wann sind Sie geboren? | Ne zaman doğdunuz?
+= geboren, am, neunzehnhundert, zweitausend
+~ Ich bin am vierten Mai neunzehnhundertneunundneunzig geboren. | Dört Mayıs bin dokuz yüz doksan dokuzda doğdum.
++ Danke. | Teşekkürler.
+? Wo sind Sie geboren? | Nerede doğdunuz?
+= in, istanbul, ankara, izmir, türkei, tuerkei
+~ Ich bin in Istanbul geboren. | İstanbul'da doğdum.
++ In Istanbul, Türkei. | İstanbul, Türkiye.
+? Wie ist Ihre neue Adresse? | Yeni adresiniz nedir?
+= straße, strasse, weg, platz, nummer
+~ Meine Adresse ist Bergstraße zwölf, in Berlin. | Adresim Bergstraße on iki, Berlin.
++ Bergstraße zwölf. | Bergstraße on iki.
+? Seit wann wohnen Sie dort? | Ne zamandan beri orada oturuyorsunuz?
+= seit, woche, wochen, tagen, monat, ersten
+~ Seit einer Woche. | Bir haftadır.
++ Gut. Bitte unterschreiben Sie hier. Hier ist Ihre Meldebescheinigung. Auf Wiedersehen! | Tamam. Lütfen burayı imzalayın. Buyurun kayıt belgeniz. Hoşça kalın!
+`});
+/* ==CALL-END== */
 </script>
 </body>
 </html>
