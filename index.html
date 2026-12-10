@@ -3283,7 +3283,11 @@ function load(){
 }
 let S=load();
 let SAVE_T=null,DUE_CACHE=null;
-function saveNow(){clearTimeout(SAVE_T);SAVE_T=null;try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
+/* depolama doluysa önce en eski otomatik kopyaları sil (core.js storeRescue), yine olmazsa bir kez uyar */
+let SAVE_WARNED=false;
+function saveNow(){clearTimeout(SAVE_T);SAVE_T=null;let js;try{js=JSON.stringify(S);}catch(e){return;}
+  for(let k=0;k<6;k++){try{localStorage.setItem(KEY,js);SAVE_WARNED=false;return;}catch(e){if(!(typeof storeRescue==='function'&&storeRescue()))break;}}
+  if(!SAVE_WARNED){SAVE_WARNED=true;try{toast('⚠️ Cihaz depolaması dolu: ilerleme kaydedilemedi. Profil → yedeği indir.',6000);}catch(e){}}}
 function save(){DUE_CACHE=null;if(!SAVE_T)SAVE_T=setTimeout(saveNow,600);}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveNow();});
 window.addEventListener('pagehide',saveNow);
@@ -4337,7 +4341,7 @@ function topBar(){
   return `<div class="top"><div class="chip brand">🇩🇪 Emirs Weg</div>
   <button class="chip" style="color:${tx>0?'var(--orange)':'var(--muted)'}" onclick="streakModal()">🔥 ${st}</button>
   <button class="chip" style="color:${tx>=g?'var(--gold-d)':'var(--blue)'}" onclick="go('me')">⚡ ${tx}/${g}</button>
-  <button class="chip" style="color:${due?'var(--red)':'var(--muted)'}" onclick="due?practice('due'):toast('Tekrar bekleyen yok 👍')">🔁 ${due}</button></div>`;
+  <button class="chip" style="color:${due?'var(--red)':'var(--muted)'}" onclick="${due?"practice('due')":"toast('Tekrar bekleyen yok 👍')"}">🔁 ${due}</button></div>`;
 }
 function navBar(){
   const due=dueIds().length;
@@ -5335,6 +5339,1161 @@ Guten Tag. Sie möchten sich anmelden? Ich brauche ein paar Informationen. | İy
 ~ Seit einer Woche. | Bir haftadır.
 + Gut. Bitte unterschreiben Sie hier. Hier ist Ihre Meldebescheinigung. Auf Wiedersehen! | Tamam. Lütfen burayı imzalayın. Buyurun kayıt belgeniz. Hoşça kalın!
 `});
+
+/* ===================== MODÜL 1: Bellek motoru (FSRS), hata teşhisi, güvenli yedek =====================
+   engine.js'e dokunmaz; grade / resolve / logMistake / renderLesson / practiceHTML / meHTML / yedek
+   fonksiyonlarını sarar. Bu dosya çıkarılırsa uygulama eski hâliyle çalışır.
+   Ayrıntılar: _src/UPGRADE_PLAN.md */
+const CORE_SCHEMA=3,DAY=864e5,MIN10=6e5;
+const CORE_LANG=(typeof CALL_CFG!=='undefined'&&/^de/i.test(CALL_CFG.lang))?'de':'en';
+const APP_ID=CORE_LANG==='de'?'emirsweg-de-a1':'emirsway-en-b2';
+const clampN=(x,a,b)=>Math.max(a,Math.min(b,x));
+const todayKey=()=>dk();
+
+/* ---------------------------------------------------------------- 1. FSRS-4.5 (sade) */
+const FSW=[0.4,0.6,2.4,5.8,4.93,0.94,0.86,0.01,1.49,0.14,0.94,2.18,0.05,0.34,1.26,0.29,2.61];
+const F_DECAY=-0.5,F_FACTOR=19/81,RETAIN=0.9;
+const fR=(t,s)=>Math.pow(1+F_FACTOR*Math.max(0,t)/Math.max(0.1,s),F_DECAY);       /* hatırlama olasılığı */
+const fIvDays=s=>s/F_FACTOR*(Math.pow(RETAIN,1/F_DECAY)-1);                       /* %90 için aralık (= s) */
+const fD0=g=>clampN(FSW[4]-(g-3)*FSW[5],1,10);
+const fNextD=(d,g)=>clampN(FSW[7]*fD0(3)+(1-FSW[7])*(d-FSW[6]*(g-3)),1,10);
+const fSucc=(d,s,R,g)=>s*(1+Math.exp(FSW[8])*(11-d)*Math.pow(s,-FSW[9])*(Math.exp(FSW[10]*(1-R))-1)*(g===2?FSW[15]:1)*(g===4?FSW[16]:1));
+const fFail=(d,s,R)=>Math.min(s,FSW[11]*Math.pow(d,-FSW[12])*(Math.pow(s+1,FSW[13])-1)*Math.exp(FSW[14]*(1-R)));
+/* zor hatırlama daha değerli: yazma/konuşma ×1, boşluk ×0.8, seçmeli ×0.6, eşleştirme ×0.5 */
+const GROW={P:1,C:0.8,R:0.6,M:0.5,I:0.5};
+const bFromS=s=>s<1?1:s<3?2:s<7?3:s<21?4:s<60?5:6;
+function ivDays(s){let d=fIvDays(s);if(d>3)d*=0.95+Math.random()*0.1;return clampN(Math.round(d),1,365);}
+function migrateCard(r){
+  if(!r||r.s!=null)return;const IVm=[0.4,1,2,4,8,16,35];
+  r.s=r.b?IVm[Math.min(r.b,6)]:0.4;r.d=clampN(3+8*(r.w||0)/Math.max(1,r.n||1),1,10);r.l=0;r.lr=r.last||Date.now();
+}
+let CORE_CTX=null;/* resolve → grade arasında alıştırma bağlamı */
+function fsrsUpdate(id,ok,prev,type){
+  const r=S.srs[id];if(!r)return;const now=Date.now(),today=todayKey();
+  const ctx=CORE_CTX||{};const g=!ok?1:(ctx.retry||ctx.note)?2:3;
+  const m=GROW[FAMILY[type]]||0.7;let due;
+  if(!prev||prev.s==null){
+    r.s=FSW[g-1];r.d=fD0(g);r.l=0;r.lr=now;due=g===1?now+MIN10:now+DAY;if(g===1)r.fd=today;
+  }else{
+    const s0=prev.s,d0=prev.d||5,lr=prev.lr||prev.last||now,t=(now-lr)/DAY;
+    r.l=prev.l||0;
+    if(t<0.5){/* aynı oturum: kararlılık büyümez, ilk hata bir kez işlenir */
+      if(g===1){
+        if(prev.fd!==today){r.s=Math.max(0.2,fFail(d0,s0,fR(t,s0)));r.d=fNextD(d0,1);if(s0>=3)r.l++;r.fd=today;r.lr=now;}
+        else{r.s=s0;r.d=d0;r.lr=lr;}
+        due=now+MIN10;
+      }else{r.s=s0;r.d=d0;r.lr=lr;due=prev.due<=now+3600e3?now+ivDays(r.s)*DAY:prev.due;}
+    }else{
+      const R=fR(t,s0);
+      if(g===1){r.s=Math.max(0.2,fFail(d0,s0,R));if(s0>=3)r.l++;r.fd=today;due=now+MIN10;}
+      else{const s1=fSucc(d0,s0,R,g);r.s=s0+(s1-s0)*m;due=now+ivDays(r.s)*DAY;delete r.kn;}
+      r.d=fNextD(d0,g);r.lr=now;
+    }
+  }
+  /* "bildiğini sanma": biliyorum dediğin ya da oturmuş (≥7 gün) bir öğede hata */
+  if(g===1&&prev&&(prev.kn||(prev.s||0)>=7)){r.il=now;delete r.kn;}
+  if(r.l>=4&&!r.lk){r.lk=1;const it=ITEM[id];if(it)setTimeout(()=>toast(`🧲 "${it.de.slice(0,40)}" inatçı bir öğe oldu. Hata teşhisinde ayrıca çalışabilirsin.`,3200),700);}
+  r.b=g===1?1:bFromS(r.s);r.due=due;
+}
+const _gradeC=grade;
+grade=function(id,ok,type){
+  const p=S.srs[id];const prev=p?Object.assign({},p):null;
+  _gradeC(id,ok,type);
+  try{fsrsUpdate(id,ok,prev,type);}catch(e){console.warn('fsrs',e);}
+};
+/* bugün unutma riski: hatırlama olasılığı %85'in altına inmiş öğeler */
+function retention(id){const r=S.srs[id];if(!r||r.s==null)return 1;return fR((Date.now()-(r.lr||r.last||0))/DAY,r.s);}
+
+/* ---------------------------------------------------------------- 2. Hata teşhisi */
+const WS=s=>new Set(s.split(' '));
+const TOKS=CORE_LANG==='de'?{
+  art:WS('der die das ein eine kein keine mein meine dein deine sein seine unser unsere euer eure'),
+  case:WS('den dem des einen einem einer eines keinen keinem keiner keines meinen meinem meiner meines deinen deinem deiner seinen seinem seiner ihren ihrem ihrer unseren unserem unserer euren eurem mich mir dich dir ihn ihm uns euch ihnen'),
+  prep:WS('in an auf aus bei mit nach seit von zu für durch gegen ohne um über unter vor hinter neben zwischen im am zum zur ins vom beim bis ab')
+}:{
+  art:WS('a an the'),
+  prep:WS('in on at to for of with by from about into onto over under between through during since until within across against among towards toward upon off')
+};
+const VFORMS=new Set();
+(function(){const add=v=>{if(typeof v==='string')v.toLowerCase().split(/[\s,/]+/).forEach(w=>{if(w.length>1)VFORMS.add(w.replace(/[()…+]/g,''));});else if(Array.isArray(v))v.forEach(add);};
+  try{Object.values(VERBS).forEach(v=>Object.entries(v).forEach(([k,x])=>{if(k!=='tr'&&k!=='note')add(x);}));}catch(e){}
+  (CORE_LANG==='en'?'am is are was were be been being have has had do does did done will would can could shall should may might must':'bin bist ist sind seid war waren hast hat habe haben hatte hatten wird werden kann kannst können muss musst müssen will willst wollen darf möchte möchten').split(' ').forEach(w=>VFORMS.add(w));
+  /* edat ve artikel kümeleriyle çakışanları fiilden say(ma) */
+  Object.values(TOKS).forEach(set=>set.forEach(w=>VFORMS.delete(w)));})();
+/* fiil biçimi → mastar (have/has/had → have): farklı kök = farklı kelime seçimi */
+const LEMMA={};
+(function(){const put=(f,inf)=>{f=String(f||'').toLowerCase();if(f&&!LEMMA[f])LEMMA[f]=inf;};
+  try{Object.values(VERBS).forEach(v=>{const inf=String(v.inf||v.base||'').toLowerCase();if(!inf)return;const walk=x=>{if(typeof x==='string')x.toLowerCase().split(/[\s,/]+/).forEach(w=>put(w.replace(/[()…+]/g,''),inf));else if(Array.isArray(x))x.forEach(walk);};
+    Object.entries(v).forEach(([k,x])=>{if(k!=='tr'&&k!=='note')walk(x);});});}catch(e){}
+  (CORE_LANG==='en'?[['have','have has had having'],['do','do does did done doing'],['be','am is are was were be been being']]:[['sein','bin bist ist sind seid war waren gewesen'],['haben','habe hast hat haben habt hatte hatten gehabt']]).forEach(([inf,fs])=>fs.split(' ').forEach(w=>{LEMMA[w]=inf;}));})();
+function pairCat(tw,gw){const ct=tokCat(tw),cg=tokCat(gw);if(!ct||!cg)return null;
+  if(ct==='verb'&&cg==='verb'&&LEMMA[tw]&&LEMMA[gw]&&LEMMA[tw]!==LEMMA[gw])return CORE_LANG==='en'?'colloc':'vocab';
+  return ct==='case'||cg==='case'?'case':ct;}
+function tokCat(w){w=String(w||'').toLowerCase();if(!w)return null;
+  for(const k of ['art','case','prep'])if(TOKS[k]&&TOKS[k].has(w))return k;
+  return VFORMS.has(w)?'verb':null;}
+const toks=s=>tok(String(s||'')).map(w=>w.toLowerCase());
+function closestAlt(given,it){const g=norm(given);let best=it.alts[0],bd=1e9;for(const a of it.alts){const d=lev(g,norm(a));if(d<bd){bd=d;best=a;}}return best;}
+/* verilen cevabı doğrusuyla karşılaştırıp hatanın türünü bul */
+function diffCat(given,target,it){
+  given=String(given||'');if(!given.trim())return null;
+  const gt=toks(given),tt=toks(target);
+  if(CORE_LANG==='de'&&it&&it.noun&&it.art&&gt.length>=2&&norm(gt[gt.length-1])===norm(it.bare||'')&&gt[0]!==it.art.toLowerCase())return 'art';
+  const sg=gt.slice().sort().join(' '),st=tt.slice().sort().join(' ');
+  if(gt.length>1&&sg===st&&gt.join(' ')!==tt.join(' '))return 'order';
+  const a=norm(given),b=norm(target);if(a!==b&&lev(a,b)<=Math.max(1,Math.floor(b.length*0.12))&&gt.length===tt.length){
+    const idx=tt.map((w,i)=>w!==gt[i]?i:-1).filter(i=>i>=0);
+    if(idx.length===1){const tw=tt[idx[0]],gw=gt[idx[0]]||'',ct=tokCat(tw),cg=tokCat(gw);
+      if(ct&&cg)return pairCat(tw,gw);const anagram=[...tw].sort().join('')===[...gw].sort().join('');if(ct&&!anagram&&lev(tw,gw)>1)return ct;}
+    return 'spell';}
+  const G=new Set(gt),T=new Set(tt);
+  const missing=tt.filter(w=>!G.has(w)),extra=gt.filter(w=>!T.has(w));
+  if(missing.length===1&&extra.length===1){const c=pairCat(missing[0],extra[0]);if(c)return c;}
+  for(const w of missing.concat(extra)){const c=tokCat(w);if(c)return c;}
+  return null;
+}
+const isListenT=t=>LISTEN_SET.has(t)||/Listen$/.test(t)||t==='listenMatch';
+function exCat(e,it,ok,given){
+  if(e.cat)return typeof e.cat==='function'?e.cat(ok,given):e.cat;/* modül alıştırmaları kendi kategorisini bildirir */
+  const t=e.type;
+  if(e.ids)return t==='listenMatch'?'listen':'vocab';
+  if(t==='speak'||t==='speakListen')return 'pron';
+  if(t==='article')return 'art';
+  if(t==='plural')return 'plural';
+  if(/^(conj|conjType|past|pastType)$/.test(t))return 'verb';
+  if(/^(drill|drillType|drillListen)$/.test(t)){const a=String(e.answer||(it&&it.answer)||'').split(/\s+/);for(const w of a){const c=tokCat(w);if(c)return c;}return 'gram';}
+  if(t==='fill'||t==='listenFill'||t==='clozeWord'){const c=tokCat(e.answer);if(c)return c;if(t==='listenFill')return 'listen';
+    return CORE_LANG==='en'&&it&&it.kind==='w'&&/\s/.test(it.de)?'colloc':'vocab';}
+  if(t==='build'||t==='buildListen'){if(!ok){const c=diffCat(given,(e.tokens||[]).join(' '),null);if(c)return c;}return t==='buildListen'?'listen':'order';}
+  if(t==='type'||t==='typeSent'||t==='dictation'){if(!ok&&it){const c=diffCat(given,closestAlt(given,it),it);if(c)return c;}return t==='dictation'?'listen':it&&it.kind==='s'?'order':'vocab';}
+  if(t==='pickSentence'||t==='findError')return 'gram';
+  if(isListenT(t))return 'listen';
+  return 'vocab';
+}
+function diagObj(){return S.diag||(S.diag={c:{},r:{}});}
+function diagRecord(cat,ok,ids,rule){
+  const D=diagObj();const c=D.c[cat]||(D.c[cat]={n:0,bad:0,ew:0,last:0,items:{}});
+  c.n++;c.ew=c.ew*0.92+(ok?0:0.08);
+  if(!ok){c.bad++;c.last=Date.now();ids.forEach(id=>{if(ITEM[id])c.items[id]=(c.items[id]||0)+1;});
+    const ks=Object.keys(c.items);if(ks.length>60){ks.sort((a,b)=>c.items[a]-c.items[b]).slice(0,ks.length-60).forEach(k=>delete c.items[k]);}}
+  if(rule){const r=D.r[rule]||(D.r[rule]={n:0,bad:0});r.n++;if(!ok)r.bad++;}
+}
+/* kural adı = ünite notlarının ilk başlığı (ör. "Akkusativ", "Present Perfect") */
+const RULE_CACHE={};
+function ruleOf(it){const u=it.u;if(RULE_CACHE[u]!==undefined)return RULE_CACHE[u];const Un=UNITS[u];
+  const m=String(Un&&Un.notes||'').match(/<h4>([\s\S]*?)<\/h4>/);const t=m?m[1].replace(/<[^>]+>/g,'').replace(/\s+/g,' ').trim():'';
+  return RULE_CACHE[u]=`Ünite ${u+1} · ${t||Un.tr}`.slice(0,70);}
+const catRate=c=>c.n<20?c.bad/Math.max(1,c.n):c.ew;
+const _resolveC=resolve;
+resolve=function(ok,note,given){
+  const fresh=L&&!L.checked&&L.cur;let cat=null;
+  if(fresh){const e=L.cur,it=ITEM[e.id];
+    try{cat=exCat(e,it,ok,given);diagRecord(cat,ok,e.diagIds||e.ids||[e.id],e.rule||(it&&it.kind==='d'?ruleOf(it):null));}catch(err){console.warn('diag',err);}
+    CORE_CTX={type:e.type,retry:!!e.retry,note:!!note,cat};}
+  try{_resolveC(ok,note,given);}finally{CORE_CTX=null;}
+  /* uzun geri bildirimde "Devam" ekranın altında kalmasın */
+  requestAnimationFrame(()=>{const b=$('#nxt');if(b&&b.getBoundingClientRect().bottom>innerHeight)b.scrollIntoView({block:'end',behavior:'smooth'});});
+};
+const _logMistakeC=logMistake;
+logMistake=function(id,type,given){_logMistakeC(id,type,given);if(CORE_CTX&&CORE_CTX.cat&&S.log[0])S.log[0].c=CORE_CTX.cat;};
+
+/* --- kategori adları ve tek satırlık kural hatırlatmaları --- */
+const CAT_INFO=CORE_LANG==='de'?{
+  art:['Artikel (der / die / das)','Artikeli kelimenin parçası gibi öğren. -ung, -heit, -keit → die · -chen → das · gün/ay/mevsim → der.'],
+  case:['Hâl: Akkusativ / Dativ','Akkusativ\'te sadece der → den (ein → einen). Dativ: der/das → dem, die → der, çoğul → den.'],
+  verb:['Fiil çekimi','ich -e · du -st · er/sie/es -t · wir/sie/Sie -en · ihr -t. sein, haben, werden düzensiz.'],
+  order:['Kelime sırası','Çekimli fiil hep 2. sırada. Ayrılabilen ön ek ve ikinci fiil cümlenin sonuna gider.'],
+  plural:['Çoğul','Çoğulda artikel her zaman "die". Çoğulu kelimeyle birlikte ezberle.'],
+  prep:['Edatlar','aus, bei, mit, nach, seit, von, zu → Dativ. durch, für, gegen, ohne, um → Akkusativ.'],
+  spell:['Yazım ve Umlaut','ä, ö, ü, ß ayrı harflerdir. İsimler her zaman büyük harfle başlar.'],
+  vocab:['Kelime anlamı','Kelimeyi tek başına değil, örnek cümlesiyle birlikte tekrar et.'],
+  listen:['Dinleyip anlama','Önce anlamı yakala, sonra kelime kelime yaz. Hızı Profil → Konuşma hızından düşürebilirsin.'],
+  pron:['Telaffuz','Kısa cümleyi dinle, hemen yüksek sesle aynı ritimle tekrar et.'],
+  gram:['Dilbilgisi kalıpları','Kuralı ünite notlarından bir kez oku, ardından 5 kendi örneğini kur.']
+}:{
+  art:['a / an / the','Tekil sayılabilir isim yalnız durmaz: a/an/the. Genel anlamda çoğul ve sayılamaz isim artikelsizdir.'],
+  verb:['Fiil zamanları, V2 / V3','Present perfect = have + V3, sonucu şimdiye değer. Belirli geçmiş zaman ifadesi varsa Past simple.'],
+  order:['Kelime sırası','Özne + fiil + nesne + yer + zaman. Dolaylı soruda devrik yapı olmaz: "I wonder what she wants."'],
+  plural:['Çoğul','Akademik çoğullar: phenomenon → phenomena, criterion → criteria, hypothesis → hypotheses.'],
+  prep:['Edatlar','Edatı kalıbıyla öğren: depend on, interested in, responsible for, in terms of.'],
+  colloc:['Eşdizimler (collocations)','Kelimeyi eşiyle öğren: make a decision, conduct research, heavy rain, strongly agree.'],
+  spell:['Yazım','Sık hatalar: -ence/-ance, çift ünsüz (accommodate, necessary), okunmayan harfler.'],
+  vocab:['Kelime anlamı','Kelimeyi örnek cümlesi ve bir eş anlamlısıyla birlikte tekrar et.'],
+  listen:['Dinleyip anlama','Önce ana fikri yakala, sonra kelime kelime yaz. Hızı Profil → Konuşma hızından düşürebilirsin.'],
+  pron:['Telaffuz','Vurguyu taklit et: kısa cümleyi dinle, hemen aynı ritimle tekrar et.'],
+  gram:['Dilbilgisi kalıpları','Kuralı ünite notlarından bir kez oku, ardından 5 kendi örneğini kur.']
+};
+const catName=k=>(CAT_INFO[k]||[k])[0];
+
+/* --- hedefli antrenman --- */
+const hasTokIn=(it,set)=>!!set&&toks(it.de).some(w=>set.has(w));
+const CAT_REL={
+  art:x=>CORE_LANG==='de'?x.kind==='w'&&x.noun&&x.art:x.kind==='s'&&hasTokIn(x,TOKS.art),
+  case:x=>x.kind==='d'||x.kind==='s'&&hasTokIn(x,TOKS.case),
+  verb:x=>!!x.verb||x.kind==='d',
+  order:x=>x.kind==='s',plural:x=>x.kind==='w'&&x.pl&&x.pl!==x.de,
+  prep:x=>x.kind==='s'&&hasTokIn(x,TOKS.prep),spell:x=>x.kind==='w',vocab:x=>x.kind==='w',
+  colloc:x=>x.kind==='w'&&/\s/.test(x.de),listen:x=>x.kind!=='d',pron:x=>x.kind==='s',gram:x=>x.kind==='d'||x.kind==='s'&&canCorrupt(x)
+};
+const CAT_TYPES={
+  art:CORE_LANG==='de'?['article','type','fill','drillType']:['fill','typeSent','drillType'],case:['drillType','drill','fill'],
+  verb:CORE_LANG==='de'?['conjType','conj','drillType','fill']:['conjType','pastType','past','conj','drillType','fill'],
+  order:['build','buildListen','typeSent'],plural:['plural'],prep:['fill','listenFill','build'],
+  spell:['type','dictation'],vocab:['mcTrDe','type','clozeWord','listenMeaning'],colloc:['clozeWord','type','mcTrDe'],
+  listen:['listen','listenMeaning','dictation','buildListen','listenFill'],pron:['speak','speakListen'],
+  gram:['drill','drillType','drillListen','findError','pickSentence'],
+  leech:['type','typeSent','dictation','build','conjType','drillType'],il:['type','typeSent','build','dictation','drillType']
+};
+function typeFits(t,it){
+  switch(t){
+    case 'article':return CORE_LANG==='de'&&it.kind==='w'&&!!it.noun&&!!it.art;
+    case 'conj':case 'conjType':return !!it.verb&&!!VERBS[it.verb];
+    case 'past':case 'pastType':return CORE_LANG==='en'&&!!it.verb&&!!VERBS[it.verb];
+    case 'plural':return it.kind==='w'&&!!it.pl&&it.pl!==it.de;
+    case 'drill':case 'drillType':case 'drillListen':return it.kind==='d';
+    case 'fill':case 'listenFill':case 'build':case 'buildListen':case 'typeSent':return it.kind==='s';
+    case 'findError':case 'pickSentence':return it.kind==='s'&&canCorrupt(it);
+    case 'clozeWord':return it.kind==='w'&&hasExample(it);
+    case 'type':case 'mcTrDe':case 'listen':return it.kind==='w';
+    case 'speak':return speakOK()&&it.kind!=='d';case 'speakListen':return speakOK()&&it.kind==='s';
+    case 'listenMeaning':case 'dictation':return it.kind!=='d';
+  }return false;
+}
+function drillEx(it,cat,usage,last){
+  const cands=(CAT_TYPES[cat]||[]).filter(t=>typeFits(t,it));
+  let e;try{e=cands.length?mkEx(it,pickType(cands,usage,last)):exFor(it,{grammar:true},usage,last);}catch(err){e=exFor(it,{grammar:true},usage,last);}
+  /* boşluğu tam o kategorinin kelimesine koy (der/den/dem, in/on/at …) */
+  const set=cat==='verb'?VFORMS:TOKS[cat];
+  if(set&&(e.type==='fill'||e.type==='listenFill')){const T=tok(it.de);const ks=T.map((w,i)=>set.has(w.toLowerCase())?i:-1).filter(i=>i>=0);
+    if(ks.length){const k=rnd(ks);try{e.k=k;e.answer=T[k];e.options=fillOptions(T,k,it);}catch(err){}}}
+  usage[e.type]=(usage[e.type]||0)+1;return e;
+}
+function diagIds(cat){
+  if(cat==='leech')return Object.keys(S.srs).filter(id=>ITEM[id]&&S.srs[id].lk);
+  if(cat==='il')return Object.keys(S.srs).filter(id=>ITEM[id]&&S.srs[id].il).sort((a,b)=>S.srs[b].il-S.srs[a].il);
+  const c=diagObj().c[cat];return c?Object.entries(c.items).filter(([id])=>ITEM[id]).sort((a,b)=>b[1]-a[1]).map(x=>x[0]):[];
+}
+/* modüller kendi konu turlarını buraya kaydeder: CAT_DRILL[kategori] = n => alıştırma listesi */
+const CAT_DRILL={};
+function diagDrill(cat){
+  const N=15;const gen=CAT_DRILL[cat];let ids=diagIds(cat).slice(0,gen?10:N);
+  if(ids.length<N&&CAT_REL[cat]){const have=new Set(ids);const pool=seenIds().map(id=>ITEM[id]).filter(x=>!have.has(x.id)&&CAT_REL[cat](x));
+    pool.sort((a,b)=>retention(a.id)-retention(b.id));ids=ids.concat(pool.slice(0,N-ids.length).map(x=>x.id));}
+  if(gen)ids=ids.filter(id=>(CAT_TYPES[cat]||[]).some(t=>typeFits(t,ITEM[id]))).slice(0,10);/* konu dışı kelime alıştırması karışmasın */
+  const usage={},q=[];shuffle(ids).forEach(id=>q.push(drillEx(ITEM[id],cat,usage,q.length?q[q.length-1].type:null)));
+  if(gen){try{q.push(...gen(N-q.length));}catch(err){console.warn('drill',err);}}
+  if(!q.length){toast('Bu konuda çalışacak öğe yok, önce birkaç ders yap!');return;}
+  RET_TAB='practice';begin({kind:'practice',queue:spread(q),title:catName(cat)+' çalışıldı!'});
+}
+CAT_INFO.leech=['İnatçı öğeler','Defalarca unuttuğun öğeler. Bunları yazarak ve cümle içinde çalışmak en kalıcı yoldur.'];
+CAT_INFO.il=['Bildiğini sandıkların','Biliyorum dediğin ya da oturmuş saydığın ama yanlış yaptığın öğeler.'];
+
+/* --- teşhis ekranı --- */
+(function(){const st=document.createElement('style');st.textContent=`
+.dg-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}.dg-row:last-child{border-bottom:0}
+.dg-row .m{flex:1;min-width:0}.dg-row b{display:block;font-size:15px}.dg-row small{display:block;color:var(--muted);font-weight:600;font-size:12.5px;line-height:1.35;margin-top:2px}
+.dg-bar{height:8px;border-radius:6px;background:var(--line);margin-top:6px;overflow:hidden}.dg-bar i{display:block;height:100%;border-radius:6px}
+.dg-row .btn{width:auto;min-width:74px;margin:0;padding:10px 12px}.dg-pill{display:inline-block;font-size:11px;font-weight:800;padding:1px 7px;border-radius:10px;background:var(--line);margin-right:4px}
+.dg-kn{display:block;margin:10px auto 0;background:none;border:0;color:var(--muted);font-weight:800;font-size:14px;padding:8px;text-decoration:underline;cursor:pointer}`;document.head.appendChild(st);})();
+function diagScreen(){
+  const D=diagObj();const cats=Object.entries(D.c).filter(([k,c])=>c.n>0&&CAT_INFO[k]).sort((a,b)=>catRate(b[1])*Math.log2(2+b[1].bad)-catRate(a[1])*Math.log2(2+a[1].bad));
+  const rules=Object.entries(D.r).filter(([k,r])=>r.bad>0).sort((a,b)=>b[1].bad/b[1].n-a[1].bad/a[1].n||b[1].bad-a[1].bad).slice(0,8);
+  const lk=diagIds('leech'),il=diagIds('il');
+  const seen=seenIds();const risky=seen.filter(id=>retention(id)<0.85).length;
+  const avgS=seen.length?seen.reduce((a,id)=>a+(S.srs[id].s||0),0)/seen.length:0;
+  const color=p=>p>=0.4?'var(--red)':p>=0.2?'var(--orange)':'var(--green)';
+  const row=(k,c)=>{const p=catRate(c);const info=CAT_INFO[k];return `<div class="dg-row"><div class="m"><b>${esc(info[0])}</b><small>${c.bad} hata / ${c.n} deneme${c.bad?' · '+esc(info[1]):''}</small><div class="dg-bar"><i style="width:${Math.max(3,Math.round(p*100))}%;background:${color(p)}"></i></div></div><button class="btn sm ${c.bad?'':'ghost'}" onclick="diagDrill('${k}')">Çalış</button></div>`;};
+  const itemRow=(id,extra)=>{const x=ITEM[id];return `<div class="row"><button class="sp" onclick="sayId(${jsq(id)})">🔊</button><div style="flex:1"><div class="de">${x.kind==='w'?artHTML(x):esc(x.de)}</div><div class="trr">${esc(x.tr)}${extra?' · '+extra:''}</div></div></div>`;};
+  const last=S.log.filter(l=>ITEM[l.id]).slice(0,8);
+  return `<button class="linkbtn" style="margin:0 0 6px;padding-left:0" onclick="PSUB='';render()">← Pratik</button><div class="h1">🩺 Hata teşhisi</div>
+  <p class="sub">Her yanlış cevap türüne göre ayrılır. En zayıf noktan en üstte; "Çalış" o konuya özel 15 soruluk bir tur kurar.</p>
+  <div class="grid2"><div class="sbox"><b>🧠 ${seen.length}</b><small>takip edilen öğe</small></div><div class="sbox"><b>⚠️ ${risky}</b><small>unutma riski yüksek</small></div><div class="sbox"><b>📈 ${avgS<1?avgS.toFixed(1):Math.round(avgS)} gün</b><small>ortalama hafıza süresi</small></div><div class="sbox"><b>🧲 ${lk.length}</b><small>inatçı öğe</small></div></div>
+  ${cats.length?`<div class="card"><h3>Zayıf noktaların</h3>${cats.map(([k,c])=>row(k,c)).join('')}</div>`:'<div class="empty"><div>🩺</div>Birkaç ders yaptıkça hataların burada türlerine göre ayrılacak.</div>'}
+  ${rules.length?`<div class="card"><h3>Kural bazında</h3>${rules.map(([k,r])=>`<div class="dg-row"><div class="m"><b>${esc(k)}</b><small>${r.bad} yanlış / ${r.n} deneme</small></div></div>`).join('')}</div>`:''}
+  ${il.length?`<div class="card"><h3>🎭 Bildiğini sandıkların</h3><p style="margin-top:0">${esc(CAT_INFO.il[1])}</p>${il.slice(0,8).map(id=>itemRow(id)).join('')}<br><button class="btn" onclick="diagDrill('il')">Bunları çalış (${il.length})</button></div>`:''}
+  ${lk.length?`<div class="card"><h3>🧲 İnatçı öğeler</h3><p style="margin-top:0">${esc(CAT_INFO.leech[1])}</p>${lk.slice(0,8).map(id=>itemRow(id,`${S.srs[id].l} kez unutuldu`)).join('')}<br><button class="btn" onclick="diagDrill('leech')">Bunları çalış (${lk.length})</button></div>`:''}
+  ${last.length?`<div class="card"><h3>Son hatalar</h3>${last.map(l=>{const x=ITEM[l.id];return `<div class="dg-row"><div class="m"><span class="dg-pill">${esc(catName(l.c||'vocab'))}</span><b style="display:inline">${esc(x.de)}</b>${l.g?`<small>Senin cevabın: ${esc(l.g)}</small>`:''}</div></div>`;}).join('')}</div>`:''}
+  <p class="muted" style="font-weight:600;font-size:13px">Tekrar zamanlaması FSRS bellek modeline göre hesaplanır: her öğe için unutma olasılığı tutulur, olasılık %10'a yaklaşınca öğe tekrar gelir. Yazarak ve konuşarak verdiğin doğru cevaplar, seçmeli sorulardan daha çok sayılır.</p>`;
+}
+{const _pHC=practiceHTML;practiceHTML=function(){
+  if(PSUB==='diag')return diagScreen();
+  const h=_pHC();if(PSUB)return h;
+  const D=diagObj();const worst=Object.entries(D.c).filter(([k,c])=>c.bad>0&&CAT_INFO[k]).sort((a,b)=>catRate(b[1])-catRate(a[1]))[0];
+  return h.replace('<div class="tiles">',`<div class="tiles"><button class="tile wide" onclick="PSUB='diag';render()"><span class="ic">🩺</span><div><b>Hata teşhisi</b><br><small>${worst?'En zayıf: '+esc(catName(worst[0]))+' · hedefli antrenman':'Hatalarını türüne göre ayırır, hedefli tur kurar'}</small></div></button>`);
+};}
+
+/* --- "Bunu zaten biliyorum": tanıtım kartında; hemen ardından gelen soru doğrular --- */
+const _renderLessonC=renderLesson;
+renderLesson=function(){
+  _renderLessonC();
+  try{if(L&&L.cur&&L.cur.type==='intro'&&!S.srs[L.cur.id]){const f=$('#foot');if(f)f.insertAdjacentHTML('beforeend','<button class="dg-kn" onclick="coreKnown()">Bunu zaten biliyorum</button>');}}catch(e){}
+};
+function coreKnown(){
+  if(!L||!L.cur||L.cur.type!=='intro')return;const id=L.cur.id,now=Date.now();
+  S.srs[id]={b:3,due:now+4*DAY,n:0,w:0,last:now,s:4,d:3.5,lr:now,l:0,kn:1};save();
+  toast('👍 Tamam, sıradaki soruda bir kontrol edelim');introNext();
+}
+
+/* ---------------------------------------------------------------- 3. Güvenli yedek, otomatik kopya, göç */
+const SNAP_KEY=KEY+'.snaps',SNAP_MAX=4,SNAP_BYTES=1.5e6;
+const hasProgress=st=>!!st&&((st.xp||0)>0||Object.keys(st.srs||{}).length>0);
+function snapList(){try{const l=JSON.parse(localStorage.getItem(SNAP_KEY));return Array.isArray(l)?l:[];}catch(e){return[];}}
+/* saveNow yer bulamazsa çağırır: en eski otomatik kopyayı siler; silecek bir şey kalmadıysa false */
+function storeRescue(){
+  const l=snapList();if(!l.length)return false;l.pop();
+  try{if(l.length)localStorage.setItem(SNAP_KEY,JSON.stringify(l));else localStorage.removeItem(SNAP_KEY);}catch(e){try{localStorage.removeItem(SNAP_KEY);}catch(e2){}}
+  return true;
+}
+function snapTake(label,raw){
+  try{
+    if(raw==null){saveNow();raw=localStorage.getItem(KEY);}if(!raw)return false;
+    let st;try{st=JSON.parse(raw);}catch(e){return false;}if(!hasProgress(st))return false;
+    const list=snapList();list.unshift({t:Date.now(),label,xp:st.xp||0,items:Object.keys(st.srs||{}).length,data:raw});
+    while(list.length>SNAP_MAX)list.pop();let js=JSON.stringify(list);
+    while(js.length>SNAP_BYTES&&list.length>1){list.pop();js=JSON.stringify(list);}
+    localStorage.setItem(SNAP_KEY,js);return true;
+  }catch(e){console.warn('snapshot',e);return false;}
+}
+function coreMigrate(st){
+  Object.values(st.srs||{}).forEach(migrateCard);
+  if(!st.diag){st.diag={c:{},r:{}};
+    /* eski hata kayıtlarından teşhisin ilk hâlini çıkar */
+    (st.log||[]).forEach(l=>{const it=ITEM[l.id];if(!it)return;let cat;try{cat=exCat({type:l.type,id:l.id,answer:it.answer},it,false,l.g);}catch(e){cat='vocab';}l.c=cat;
+      const c=st.diag.c[cat]||(st.diag.c[cat]={n:0,bad:0,ew:0,last:0,items:{}});c.bad++;c.last=Math.max(c.last,l.t||0);c.items[l.id]=(c.items[l.id]||0)+1;});
+    Object.entries(st.acc||{}).forEach(([t,a])=>{let cat;try{cat=exCat({type:t},null,true,'');}catch(e){cat='vocab';}const c=st.diag.c[cat]||(st.diag.c[cat]={n:0,bad:0,ew:0,last:0,items:{}});c.n+=a.n||0;});
+    Object.values(st.diag.c).forEach(c=>{c.n=Math.max(c.n,c.bad);c.ew=c.bad/Math.max(1,c.n);});
+  }
+  st.v=2;st.schema=CORE_SCHEMA;return st;
+}
+/* açılışta: şema eskiyse önce ham kaydı kopyala, sonra göç et; günde bir otomatik kopya */
+(function(){
+  if((S.schema||0)<CORE_SCHEMA){
+    if(hasProgress(S))snapTake('Güncelleme öncesi',localStorage.getItem(KEY));
+    coreMigrate(S);save();
+  }
+  const l=snapList();if(hasProgress(S)&&(!l.length||Date.now()-l[0].t>20*3600e3))snapTake('Günlük otomatik');
+})();
+
+function envelope(){return{app:APP_ID,schema:CORE_SCHEMA,exportedAt:new Date().toISOString(),summary:{xp:S.xp,items:Object.keys(S.srs).length},data:S};}
+exportData=function(){
+  S.lastBackup=Date.now();saveNow();
+  const b=new Blob([JSON.stringify(envelope())],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);
+  a.download=(CORE_LANG==='de'?'emirsweg':'emirsway')+'-yedek-'+dk()+'.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
+  toast('💾 Yedek indirildi');
+};
+copyData=function(){
+  S.lastBackup=Date.now();saveNow();const t=JSON.stringify(envelope());
+  try{navigator.clipboard.writeText(t).then(()=>toast('📋 Kopyalandı, bir nota yapıştırıp sakla'),()=>showCopy(t));}catch(e){showCopy(t);}
+};
+let CORE_PENDING=null;
+function parseBackup(txt){
+  let j;try{j=JSON.parse(String(txt||'').trim());}catch(e){return{err:'Metin okunamadı: geçerli bir JSON yedeği değil.'};}
+  if(!j||typeof j!=='object')return{err:'Yedek boş.'};
+  const env=j.data&&typeof j.data==='object'&&j.app?j:null;const data=env?j.data:j;
+  if(env&&env.app!==APP_ID)return{err:`Bu yedek başka bir uygulamaya ait (${String(env.app).slice(0,30)}).`};
+  if(!data.srs||typeof data.srs!=='object')return{err:'Bu dosyada öğrenme kaydı (srs) yok.'};
+  const ids=Object.keys(data.srs);const v1=!data.v||data.v<2;
+  if(!v1&&ids.length>=10){const hit=ids.filter(id=>ITEM[id]).length;if(hit===0)return{err:'Yedekteki kelimelerin hiçbiri bu uygulamada yok; büyük ihtimalle diğer uygulamanın yedeği.'};}
+  return{data,env,v1,ids};
+}
+loadJSON=function(txt){
+  const p=parseBackup(txt);if(p.err){setTimeout(()=>modal(`<div style="text-align:center"><div style="font-size:48px">⚠️</div><h2>Yedek yüklenemedi</h2><p class="muted" style="font-weight:600">${esc(p.err)}</p></div><button class="btn blue" onclick="closeModal()">Tamam</button>`),50);return;}
+  CORE_PENDING=p;const d=p.data;const when=p.env?new Date(p.env.exportedAt).toLocaleString('tr-TR'):'bilinmiyor (eski biçim)';
+  setTimeout(()=>modal(`<div style="text-align:center"><div style="font-size:48px">📦</div><h2>Yedeği yükle?</h2></div>
+  <div class="card"><div class="set"><div>Yedek tarihi</div><b>${esc(when)}</b></div><div class="set"><div>XP</div><b>${d.xp||0}</b></div><div class="set"><div>Öğrenilen öğe</div><b>${p.ids.length}</b></div><div class="set"><div>Biçim</div><b>${p.v1?'v1 (dönüştürülecek)':'şema '+(d.schema||2)}</b></div></div>
+  <p class="muted" style="font-weight:600">Şu anki ilerlemen (${S.xp} XP, ${Object.keys(S.srs).length} öğe) önce otomatik kopyalanır; istersen Profil → Otomatik kopyalar'dan geri dönebilirsin.</p>
+  <button class="btn" onclick="coreImportApply()">Yükle</button><button class="btn ghost" onclick="CORE_PENDING=null;closeModal()">Vazgeç</button>`),50);
+};
+function coreImportApply(){
+  const p=CORE_PENDING;CORE_PENDING=null;closeModal();if(!p)return;
+  snapTake('Yedek yükleme öncesi');
+  try{
+    let st;if(p.v1){if(typeof migrateV1==='function'&&typeof V1MAP!=='undefined')st=migrateV1(p.data);else throw new Error('v1');}
+    else st=mergeState(p.data);
+    S=coreMigrate(st);saveNow();applyLook();TAB='me';render();toast('✅ Yedek yüklendi');
+  }catch(e){console.warn(e);toast('❌ Yedek yüklenemedi; ilerlemen değişmedi');}
+}
+function snapScreen(){
+  const l=snapList();const f=t=>new Date(t).toLocaleString('tr-TR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+  modal(`<h2 style="margin-top:0">🛟 Otomatik kopyalar</h2><p class="muted" style="font-weight:600">Uygulama günde bir kez, güncellemelerden ve yedek yüklemeden önce bu cihazda kopya alır (en yeni ${SNAP_MAX} tane). Telefon değiştirmeden önce yine de "Yedeği indir"i kullan.</p>
+  ${l.length?l.map((s,i)=>`<div class="dg-row"><div class="m"><b>${esc(s.label)}</b><small>${f(s.t)} · ${s.xp} XP · ${s.items} öğe</small></div><button class="btn sm ghost" onclick="snapRestoreAsk(${i})">Geri yükle</button></div>`).join(''):'<div class="empty"><div>🛟</div>Henüz kopya yok.</div>'}
+  <br><button class="btn blue" onclick="snapTake('Elle alınan')&&toast('Kopya alındı');snapScreen()">Şimdi kopya al</button><button class="btn ghost" onclick="closeModal()">Kapat</button>`);
+}
+function snapRestoreAsk(i){
+  const s=snapList()[i];if(!s)return;
+  modal(`<div style="text-align:center"><div style="font-size:48px">🛟</div><h2>Bu kopyaya dön?</h2><p class="muted" style="font-weight:600">${esc(s.label)} · ${s.xp} XP · ${s.items} öğe. Şu anki durumun da önce kopyalanır.</p></div><button class="btn" onclick="snapRestore(${s.t})">Geri yükle</button><button class="btn ghost" onclick="snapScreen()">Vazgeç</button>`);
+}
+function snapRestore(t){
+  const s=snapList().find(x=>x.t===t);closeModal();if(!s)return;
+  snapTake('Geri yükleme öncesi');
+  try{S=coreMigrate(mergeState(JSON.parse(s.data)));saveNow();applyLook();render();toast('✅ Kopyaya dönüldü');}catch(e){toast('❌ Kopya okunamadı');}
+}
+const _askResetC=askReset;askReset=function(){snapTake('Sıfırlama öncesi');_askResetC();};
+{const _meHTMLC=meHTML;meHTML=function(){
+  const h=_meHTMLC();const lb=S.lastBackup;const d=lb?Math.floor((Date.now()-lb)/DAY):null;
+  const info=`<div class="muted" style="font-weight:700;font-size:13px;margin:0 0 8px;${d===null||d>14?'color:var(--red)':''}">💾 Son indirilen yedek: ${d===null?'hiç':d===0?'bugün':d===1?'dün':d+' gün önce'}</div>`;
+  return h.replace('<button class="btn blue" onclick="exportData()">',info+'<button class="btn blue" onclick="exportData()">')
+    .replace('<button class="linkbtn" style="color:var(--red)" onclick="askReset()">',`<button class="btn ghost" onclick="snapScreen()">🛟 Otomatik kopyalar (${snapList().length})</button><button class="linkbtn" style="color:var(--red)" onclick="askReset()">`);
+};}
+
+/* ===================== MODÜL 2 (de): Cümle atölyesi =====================
+   Kurallardan doğru Almanca cümle üretir; kullanıcı fiili çekip artikeli doğru hâle sokarak
+   kelimeleri sıraya dizer. Her yanlışta tek satırlık "neden" açıklaması verir ve hatayı
+   Modül 1'in teşhis sistemine (case / art / verb / order) işler.
+   İsim sözlüğü: Kelime cinsiyet(m/f/n) Türkçe | ...  Fiil çekimleri data/verbs.js'ten gelir. */
+const LX_SRC={
+  thing:'Tisch m masa|Stuhl m sandalye|Schlüssel m anahtar|Computer m bilgisayar|Mantel m palto|Pullover m kazak|Lampe f lamba|Tasche f çanta|Jacke f ceket|Uhr f saat|Karte f kart|Buch n kitap|Auto n araba|Fahrrad n bisiklet|Handy n cep telefonu|Hemd n gömlek|Kleid n elbise|Ticket n bilet',
+  food:'Apfel m elma|Kuchen m pasta|Salat m salata|Banane f muz|Suppe f çorba|Pizza f pizza|Brot n ekmek|Ei n yumurta|Sandwich n sandviç',
+  drink:'Kaffee m kahve|Tee m çay|Saft m meyve suyu|Milch f süt|Cola f kola|Wasser n su',
+  read:'Brief m mektup|Text m metin|Zeitung f gazete|Nachricht f mesaj|Buch n kitap',
+  person:'Mann m adam|Lehrer m öğretmen|Arzt m doktor|Frau f kadın|Lehrerin f öğretmen (kadın)|Ärztin f doktor (kadın)|Kind n çocuk|Mädchen n kız çocuğu',
+  family:'Bruder m erkek kardeş|Vater m baba|Freund m arkadaş|Sohn m oğul|Schwester f kız kardeş|Mutter f anne|Freundin f kız arkadaş|Tochter f kız evlat',
+  place:'Park m park|Supermarkt m süpermarket|Garten m bahçe|Küche f mutfak|Stadt f şehir|Schule f okul|Bank f banka|Kino n sinema|Café n kafe|Restaurant n restoran|Büro n ofis|Zimmer n oda',
+  shop:'Supermarkt m süpermarket|Bäckerei f fırın|Apotheke f eczane|Kaufhaus n alışveriş merkezi',
+  transport:'Bus m otobüs|Zug m tren|Bahn f tren|U-Bahn f metro|Straßenbahn f tramvay|Auto n araba|Fahrrad n bisiklet|Taxi n taksi'
+};
+const LX={};Object.entries(LX_SRC).forEach(([k,s])=>{LX[k]=s.split('|').map(x=>{const m=x.match(/^(\S+) ([mfn]) (.+)$/);return{n:m[1],g:m[2],tr:m[3],tag:k};});});
+/* fiil çerçeveleri: k = istediği yapı */
+const FRAMES=[
+  {v:'kaufen',k:'akk',o:['thing','food']},{v:'brauchen',k:'akk',o:['thing']},{v:'suchen',k:'akk',o:['thing','person']},
+  {v:'haben',k:'akk',o:['thing']},{v:'nehmen',k:'akk',o:['food','drink']},{v:'essen',k:'akk',o:['food']},
+  {v:'trinken',k:'akk',o:['drink']},{v:'bestellen',k:'akk',o:['food','drink']},{v:'lesen',k:'akk',o:['read']},
+  {v:'sehen',k:'akk',o:['person','thing']},{v:'besuchen',k:'akk',o:['family','person']},{v:'anrufen',k:'akk',o:['family']},
+  {v:'mitnehmen',k:'akk',o:['thing']},
+  {v:'helfen',k:'dat',o:['family','person']},{v:'antworten',k:'dat',o:['person','family']},
+  {v:'geben',k:'dat+akk',o:['thing','food']},{v:'schenken',k:'dat+akk',o:['thing']},{v:'zeigen',k:'dat+akk',o:['thing']},
+  {v:'fahren',k:'mit',o:['transport']},{v:'gehen',k:'wohin',o:['place']},{v:'sein',k:'wo',o:['place']},
+  {v:'einkaufen',k:'wo',o:['shop']},{v:'aufstehen',k:'time',time:['um sieben Uhr','um sechs Uhr','um halb acht','früh']},
+  {v:'fernsehen',k:'time',time:['heute','am Abend','oft','jetzt']}
+].filter(f=>VERBS[f.v]);
+const SUBJ=[['ich',0,'ben'],['du',1,'sen'],['er',2,'o (erkek)'],['sie',2,'o (kadın)'],['wir',3,'biz'],['ihr',4,'siz'],['Sie',5,'siz (resmî)'],
+  ['mein Bruder',2,'erkek kardeşim'],['meine Mutter',2,'annem'],['das Kind',2,'çocuk']];
+const TIMES=['heute','morgen','jetzt','am Montag','am Abend','am Wochenende'];
+const MODALS=['müssen','können','wollen'].filter(m=>VERBS[m]);
+const MODAL_TR={müssen:'zorunda olmak',können:'-ebilmek',wollen:'istemek'};
+const DEF3={m:['der','den','dem'],f:['die','die','der'],n:['das','das','dem']};
+const EIN3={m:['','en','em'],f:['e','e','er'],n:['','','em']};
+const CASE_TR=['Nominativ','Akkusativ','Dativ'],G_TR={m:'eril (der)',f:'dişil (die)',n:'nötr (das)'};
+const det=(kind,g,c)=>kind==='def'?DEF3[g][c]:kind+EIN3[g][c];
+const capF=s=>s.charAt(0).toUpperCase()+s.slice(1);
+const vForm=(inf,p)=>VERBS[inf].forms[p].split(' ')[0];
+const ENDINGS='Kural: ich -e · du -st · er/sie/es -t · wir -en · ihr -t · sie/Sie -en.';
+
+/* ---------- cümle üretici ---------- */
+function npTok(np,role,field){/* isim öbeği → token listesi */
+  return [{w:det(np.kind,np.g,np.c),r:'D',f:field,np,role},{w:np.n,r:'N',f:field,np,role}];}
+function mkNP(tag,c,gov,subjP){
+  const x=rnd(LX[tag]);let kind;
+  if(tag==='family')kind=subjP===1?'dein':subjP===3?'unser':'mein';
+  else if(tag==='place'||tag==='shop'||tag==='transport')kind='def';
+  else kind=Math.random()<0.5?'def':'ein';
+  return Object.assign({},x,{kind,c,gov});
+}
+/* o: {fr, subj, mode:pres|modal|perf, modal, neg, q, timeFront, time} */
+function genSentence(o={}){
+  const fr=o.fr||rnd(FRAMES),V=VERBS[fr.v];
+  const sj=o.subj||rnd(o.q?SUBJ.filter(s=>s[0]!=='ich'&&s[0]!=='wir'):SUBJ);const p=sj[1];
+  let mode=o.mode||'pres';if(mode==='modal'&&!MODALS.length)mode='pres';
+  const modal=mode==='modal'?(o.modal||rnd(MODALS)):null;
+  const subjToks=sj[0].split(' ').map(w=>({w,r:'S'}));
+  const nps=[];let pp=null;const mid=[];
+  if(fr.k==='akk'){nps.push(mkNP(rnd(fr.o),1,{t:'verb',v:fr.v},p));}
+  else if(fr.k==='dat'){nps.push(mkNP(rnd(fr.o),2,{t:'verb',v:fr.v},p));}
+  else if(fr.k==='dat+akk'){nps.push(mkNP(rnd(['family','person']),2,{t:'dat2',v:fr.v},p));nps.push(mkNP(rnd(fr.o),1,{t:'dat2',v:fr.v},p));}
+  else if(fr.k==='mit'){pp={prep:'mit',np:mkNP('transport',2,{t:'mit'},p)};}
+  else if(fr.k==='wo'||fr.k==='wohin'){pp={prep:'in',np:mkNP(rnd(fr.o),fr.k==='wo'?2:1,{t:fr.k},p)};}
+  const time=fr.k==='time'?(o.time||rnd(fr.time)):(o.time!==undefined?o.time:(Math.random()<0.35?rnd(TIMES):null));
+  /* olumsuzluk: belirsiz nesne → kein, diğerleri → nicht */
+  let neg=!!o.neg&&fr.k!=='time';let kein=false;
+  if(neg){const ind=nps.find(n=>n.kind==='ein'&&n.c===1);if(ind){ind.kind='kein';kein=true;}}
+  /* fiil biçimleri */
+  let finite,end=[];
+  if(mode==='pres'){finite=vForm(fr.v,p);if(V.sep)end=[{w:V.sep,r:'P',f:'E'}];}
+  else if(mode==='modal'){finite=vForm(modal,p);end=[{w:V.inf,r:'I',f:'E'}];}
+  else{const aux=V.aux==='ist'?'sein':'haben';finite=vForm(aux,p);end=[{w:V.part,r:'I',f:'E'}];}
+  const finTok={w:finite,r:'V',f:'V'};
+  const timeToks=time?time.split(' ').map(w=>({w,r:'T'})):[];
+  /* orta alan: (zaman) Dativ Akkusativ (nicht) (edat öbeği) */
+  const timeFront=!!time&&!o.q&&(o.timeFront!==undefined?o.timeFront:Math.random()<0.4);
+  if(time&&!timeFront)mid.push(...timeToks);
+  nps.forEach(np=>mid.push(...npTok(np,np.c===2?'OD':'OA','M')));
+  if(neg&&!kein&&!pp)mid.push({w:'nicht',r:'NEG'});
+  if(pp){if(neg&&!kein)mid.push({w:'nicht',r:'NEG'});
+    const d=det('def',pp.np.g,pp.np.c),key=pp.prep+' '+d,con={'in dem':'im','in das':'ins'}[key];
+    if(con)mid.push({w:con,r:'PD',np:pp.np,prep:pp.prep});else mid.push({w:pp.prep,r:'PR'},{w:d,r:'D',np:pp.np,prep:pp.prep});
+    mid.push({w:pp.np.n,r:'N',np:pp.np});}
+  let toks;
+  if(o.q)toks=[finTok,...subjToks.map(t=>Object.assign(t,{f:'M'})),...mid.map(t=>Object.assign(t,{f:t.f||'M'})),...end];
+  else if(timeFront)toks=[...timeToks.map(t=>Object.assign(t,{f:'F'})),finTok,...subjToks.map(t=>Object.assign(t,{f:'M'})),...mid.map(t=>Object.assign(t,{f:'M'})),...end];
+  else toks=[...subjToks.map(t=>Object.assign(t,{f:'F'})),finTok,...mid.map(t=>Object.assign(t,{f:'M'})),...end];
+  toks=toks.map(t=>Object.assign({},t));toks[0].w=capF(toks[0].w);
+  const text=toks.map(t=>t.w).join(' ')+(o.q?'?':'.');
+  return{fr,V,sj,p,mode,modal,neg,q:!!o.q,time,timeFront,nps,pp,toks,text,kein};
+}
+
+/* ---------- açıklamalar ---------- */
+function govReason(np){const g=np.gov||{};
+  if(g.t==='verb')return np.c===1?`"${g.v}" Akkusativ ister (neyi? kimi?)`:`"${g.v}" Dativ ister (kime?)`;
+  if(g.t==='dat2')return np.c===2?`"${g.v}" fiilinde kime? → Dativ`:`"${g.v}" fiilinde neyi? → Akkusativ`;
+  if(g.t==='mit')return '"mit" her zaman Dativ ister';
+  if(g.t==='wo')return '"Nerede?" (wo?) → in + Dativ: im / in der';
+  if(g.t==='wohin')return '"Nereye?" (wohin?) → in + Akkusativ: in den / in die / ins';
+  if(g.t==='subj')return 'Cümlenin öznesi (kim? ne?) → Nominativ';
+  return CASE_TR[np.c];}
+function detWhy(np,wrong){
+  const right=det(np.kind,np.g,np.c);
+  for(const g of ['m','f','n'])for(const c of [0,1,2]){if(det(np.kind,g,c)!==wrong)continue;
+    if(g===np.g)return{cat:'case',why:`${govReason(np)}: ${det(np.kind,np.g,0)} ${np.n} → ${right} ${np.n}. Sen ${CASE_TR[c]} biçimini seçtin.`};}
+  return{cat:'art',why:`${np.n} ${G_TR[np.g]} bir isim. ${govReason(np)}: ${right} ${np.n}.`};
+}
+function detDistractors(np,max=2){
+  const right=det(np.kind,np.g,np.c);const out=[];
+  [0,1,2].forEach(c=>{const w=det(np.kind,np.g,c);if(w!==right&&!out.includes(w))out.push(w);});
+  ['m','f','n'].forEach(g=>{const w=det(np.kind,g,np.c);if(w!==right&&!out.includes(w))out.push(w);});
+  return shuffle(out).slice(0,max);
+}
+function verbWhy(s,wrongW){
+  const sj=s.sj[0];
+  if(s.mode==='perf'){const usesSein=s.V.aux==='ist';const right=s.toks.find(t=>t.r==='V').w.toLowerCase();
+    if(['habe','hast','hat','haben','habt','bin','bist','ist','sind','seid'].includes(wrongW.toLowerCase())&&wrongW.toLowerCase()!==right)
+      return usesSein?`"${s.V.inf}" yer değiştirme bildirir; Perfekt'i sein ile kurulur: ${sj} ${right} … ${s.V.part}.`:`"${s.V.inf}" Perfekt'i haben ile kurulur: ${sj} ${right} … ${s.V.part}.`;}
+  const right=s.toks.find(t=>t.r==='V').w;
+  if(s.mode==='modal')return `Modal fiil özneye göre çekilir: ${sj} → ${right}. İkinci fiil mastar kalır (${s.V.inf}).`;
+  return `Fiil özneye göre çekilir: ${sj} → ${right}${s.V.irr?' (düzensiz fiil)':''}. ${ENDINGS}`;
+}
+function verbDistractor(s){
+  const right=s.toks.find(t=>t.r==='V').w.toLowerCase();let pool;
+  if(s.mode==='perf'){const other=s.V.aux==='ist'?'haben':'sein';pool=[vForm(other,s.p)];}
+  else{const inf=s.mode==='modal'?s.modal:s.V.inf;pool=[0,1,2,3,4].map(p=>vForm(inf,p)).concat(s.mode==='modal'?[]:[s.V.base||s.V.inf]);}
+  pool=[...new Set(pool.map(x=>x.toLowerCase()))].filter(x=>x!==right);
+  return pool.length?rnd(pool):null;
+}
+/* ---------- sıra teşhisi ---------- */
+function orderWhy(s,gw){
+  const tw=s.toks.map(t=>t.w.toLowerCase());const vi=s.toks.findIndex(t=>t.r==='V');const fin=s.toks[vi].w;
+  if(gw[vi]!==tw[vi]){
+    if(s.q)return{rule:'Evet/hayır sorusu',why:`Evet/hayır sorusunda çekimli fiil en başa gelir: ${capF(fin)} ${s.sj[0]} …?`};
+    if(s.timeFront)return{rule:'Fiil 2. sırada (V2)',why:`Cümle "${capF(s.time)}" ile başlıyorsa çekimli fiil yine 2. sırada kalır, özne fiilden sonra gelir: ${capF(s.time)} ${fin} ${s.sj[0]} …`};
+    return{rule:'Fiil 2. sırada (V2)',why:`Çekimli fiil ("${fin}") her zaman 2. sırada gelir.`};}
+  const last=s.toks.length-1,lt=s.toks[last];
+  if((lt.r==='P'||lt.r==='I')&&gw[last]!==tw[last]){
+    if(lt.r==='P')return{rule:'Ayrılabilen fiil',why:`Ayrılabilen ön ek ("${lt.w}") cümlenin en sonuna gider: ${s.sj[0]} ${fin} … ${lt.w}.`};
+    if(s.mode==='modal')return{rule:'Modal fiil + mastar',why:`Modal fiille ikinci fiil mastar hâlinde en sona gider: ${s.sj[0]} ${fin} … ${lt.w}.`};
+    return{rule:'Perfekt',why:`Perfekt'te ortaç ("${lt.w}") en sona gider: ${s.sj[0]} ${fin} … ${lt.w}.`};}
+  const ni=tw.indexOf('nicht');if(ni>=0&&gw.indexOf('nicht')!==ni)
+    return{rule:'Olumsuz: nicht / kein',why:s.pp?'"nicht" edat öbeğinin (mit dem…, im…) hemen önüne gelir.':'"nicht" belirli nesneden sonra, cümlenin sonuna doğru gelir (ikinci fiilden önce).'};
+  const di=s.toks.findIndex(t=>t.role==='OD'),ai=s.toks.findIndex(t=>t.role==='OA');
+  if(di>=0&&ai>=0){const gd=gw.indexOf(tw[di+1]),ga=gw.indexOf(tw[ai+1]);if(gd>ga)return{rule:'Dativ önce, Akkusativ sonra',why:'İki isim nesne varsa önce Dativ (kime?), sonra Akkusativ (neyi?) gelir: … dem Mann das Buch.'};}
+  if(s.time&&!s.timeFront){const ti=tw.indexOf(s.time.split(' ')[0].toLowerCase());if(gw.indexOf(tw[ti])>ti)return{rule:'Zaman önce',why:'Zaman ifadesi (heute, morgen…) orta alanda nesnelerden önce gelir.'};}
+  return{rule:'Kelime sırası',why:'Kelimeler doğru ama sırası farklı. Aşağıdaki iskelete bak: 1. yer · fiil · orta · son.'};
+}
+function diagnoseBuild(e,given){
+  const s=e.s,tw=s.toks.map(t=>t.w.toLowerCase()),gw=given.map(w=>w.toLowerCase());
+  if(gw.join(' ')===tw.join(' '))return{ok:true};
+  const rest=tw.slice();
+  for(const w of gw){const i=rest.indexOf(w);if(i>=0){rest.splice(i,1);continue;}
+    const d=e.dis.find(x=>x.w.toLowerCase()===w);if(d)return{ok:false,why:d.why,cat:d.cat,rule:d.rule};}
+  if(gw.length<tw.length)return{ok:false,why:`Cümle eksik kaldı: ${rest.join(', ')} kullanılmadı.`,cat:'order',rule:'Kelime sırası'};
+  const r=orderWhy(s,gw);return{ok:false,why:r.why,cat:'order',rule:r.rule};
+}
+
+/* ---------- alıştırma üreticileri ---------- */
+const sentTr=s=>`${s.sj[2]} · ${s.mode==='modal'?MODAL_TR[s.modal]+' + ':''}${s.V.tr}${s.mode==='perf'?' (geçmiş)':''}${s.nps.map(n=>' · '+n.tr).join('')}${s.pp?' · '+s.pp.np.tr:''}${s.neg?' · olumsuz':''}`;
+function cueChips(s){
+  const ch=[];const nomNP=np=>`${det(np.kind==='kein'?'ein':np.kind,np.g,0)} ${np.n}`;
+  if(s.time)ch.push(`🕒 ${s.time}${s.timeFront?' (başa)':''}`);
+  ch.push(s.sj[0]);
+  ch.push(s.mode==='modal'?`${s.modal} + ${s.V.inf}`:s.mode==='perf'?`${s.V.inf} · Perfekt`:s.V.inf);
+  s.nps.forEach(np=>ch.push(nomNP(np)));
+  if(s.pp)ch.push(`${s.pp.prep} + ${det('def',s.pp.np.g,0)} ${s.pp.np.n}`);
+  if(s.neg)ch.push(s.kein?'olumsuz (kein)':'olumsuz (nicht)');
+  if(s.q)ch.push('❓ soru');
+  return ch;
+}
+function buildDistractors(s){
+  const dis=[];
+  const caseNP=s.nps.concat(s.pp&&s.pp.prep==='mit'?[s.pp.np]:[]);
+  caseNP.forEach(np=>{const right=det(np.kind,np.g,np.c);detDistractors(np,1).forEach(w=>{const x=detWhy(np,w);dis.push({w:s.toks[0].w===right?capF(w):w,why:x.why,cat:x.cat,rule:np.c===2?'Dativ':'Akkusativ'});});});
+  if(s.pp&&s.pp.prep==='in'){const np=s.pp.np,right=s.toks.find(t=>t.np===np&&(t.r==='PD'||t.r==='D')).w;
+    const alt={im:'ins',ins:'im',der:'die',die:'der',den:'dem',dem:'den'}[right];
+    if(alt)dis.push({w:alt,cat:'case',rule:'Wechselpräposition (wo/wohin)',why:`${govReason(np)}. "${s.V.inf}" ${np.gov.t==='wo'?'bir yerde bulunmayı (wo?)':'bir yere gitmeyi (wohin?)'} anlatır.`});}
+  const vd=verbDistractor(s);if(vd)dis.push({w:s.q?capF(vd):vd,why:verbWhy(s,vd),cat:'verb',rule:s.mode==='perf'?'Perfekt':'Fiil çekimi'});
+  return dis.slice(0,4);
+}
+function mkBuildEx(s,prompt,mode,base){
+  const dis=buildDistractors(s);
+  const e={type:'labBuild',id:'lab:'+Math.random().toString(36).slice(2),s,dis,mode,prompt,base,
+    bank:shuffle(s.toks.map(t=>t.w).concat(dis.map(d=>d.w))),diagIds:labIds(s)};
+  e.cat=(ok)=>{labStat(mode,ok);return ok?(mode==='trans'?'order':'gram'):(e.last&&e.last.cat)||'order';};
+  e.regen=()=>mode==='trans'?labTrans(e.tk):labBuild({fr:s.fr,mode:s.mode});
+  return e;
+}
+function labIds(s){/* teşhiste ilgili kelimeleri göster: sözlükteki isim ve fiil */
+  const ids=[];s.nps.concat(s.pp?[s.pp.np]:[]).forEach(np=>{const id='w:'+DEF3[np.g][0]+' '+np.n;if(ITEM[id])ids.push(id);});
+  if(ITEM['w:'+s.V.inf])ids.push('w:'+s.V.inf);return ids;}
+function labBuild(o={}){
+  const r=Math.random();const mode=o.mode||(r<0.6?'pres':r<0.8?'modal':'perf');
+  const s=genSentence({fr:o.fr,mode,neg:o.neg!==undefined?o.neg:Math.random()<0.15,q:o.q!==undefined?o.q:Math.random()<0.15});
+  return mkBuildEx(s,{chips:cueChips(s),tr:sentTr(s)},'build');
+}
+const TRANS=[
+  {k:'q',t:'Evet/hayır sorusuna çevir',o:{q:true}},{k:'time',t:'"%T" ile başlat',o:{timeFront:true}},
+  {k:'neg',t:'Olumsuz yap',o:{neg:true}},{k:'modal',t:'"%M" ile kur',o:{mode:'modal'}},{k:'perf',t:'Perfekt\'e (geçmiş zaman) çevir',o:{mode:'perf'}}
+];
+function labTrans(tk){
+  tk=tk||rnd(TRANS);const fr=rnd(FRAMES.filter(f=>tk.k!=='neg'||f.k!=='time'));
+  const sj=rnd(SUBJ.filter(s=>tk.k!=='q'||(s[0]!=='ich'&&s[0]!=='wir')));
+  const time=fr.k==='time'?rnd(fr.time):tk.k==='time'?rnd(TIMES):null;
+  /* önce hedef cümle, sonra aynı isimlerle düz (şimdiki zaman, olumlu) taban cümle */
+  const tgt=genSentence(Object.assign({fr,subj:sj,mode:'pres',time,timeFront:false,neg:false,q:false},tk.o));
+  const base=withNPs(tgt,{fr,subj:sj,mode:'pres',time,timeFront:false,neg:false,q:false});
+  const t=tk.t.replace('%T',capF(time||'')).replace('%M',tgt.modal||'');
+  const e=mkBuildEx(tgt,{base:base.text,task:t},'trans');e.tk=tk;
+  e.rule={q:'Evet/hayır sorusu',time:'Fiil 2. sırada (V2)',neg:'Olumsuz: nicht / kein',modal:'Modal fiil + mastar',perf:'Perfekt'}[tk.k];
+  return e;
+}
+/* aynı isim öbekleriyle başka bir cümle kur (kein → ein geri döner) */
+function withNPs(src,o){
+  const q=src.nps.map(n=>Object.assign({},n,{kind:n.kind==='kein'?'ein':n.kind})),pq=src.pp?Object.assign({},src.pp.np):null;
+  const keep=mkNP;mkNP=(tag,c,gov)=>{const n=q.length?q.shift():pq;return Object.assign({},n,{c,gov});};
+  try{return genSentence(o);}finally{mkNP=keep;}
+}
+function labCase(){
+  for(let tries=0;tries<20;tries++){
+    const subjNoun=Math.random()<0.15;
+    const s=genSentence({mode:'pres',q:false,neg:false});
+    let cands=s.toks.map((t,i)=>({t,i})).filter(x=>(x.t.r==='D'&&x.t.np&&x.t.np.c>0)||x.t.r==='PD'||(x.t.r==='D'&&x.t.prep==='in'));
+    if(subjNoun&&s.sj[0].includes(' ')&&!s.timeFront){const np={n:s.sj[0].split(' ')[1],g:s.sj[0].startsWith('meine')?'f':s.sj[0].startsWith('das')?'n':'m',kind:s.sj[0].startsWith('das')?'def':'mein',c:0,gov:{t:'subj'},tr:s.sj[2]};
+      cands=[{t:{w:s.toks[0].w,r:'D',np},i:0}];}
+    if(!cands.length)continue;
+    const {t,i}=rnd(cands);const np=t.np;let answer,options,why={},blank=[i];
+    if(np.gov.t==='wo'||np.gov.t==='wohin'){
+      const rightTok=t.r==='PD'?t.w:'in '+t.w;if(t.r!=='PD')blank=[i-1,i];
+      answer=rightTok;const all=['im','ins','in der','in die','in den','in dem'];
+      options=shuffle([answer].concat(shuffle(all.filter(x=>x!==answer&&x!=='in dem')).slice(0,3)));
+      options.forEach(o=>{if(o!==answer)why[o]={cat:'case',why:`${govReason(np)}. Doğrusu: ${answer} ${np.n}.`};});
+    }else{
+      answer=t.w;const lc=answer.toLowerCase();const pool=detDistractors(np,3).map(w=>i===0?capF(w):w);
+      options=shuffle([answer].concat(pool));options.forEach(o=>{if(o!==answer)why[o]=detWhy(np,o.toLowerCase());});
+    }
+    const shown=s.toks.map((x,j)=>blank.includes(j)?(j===blank[0]?'<span class="blank" id="blank">&nbsp;</span>':''):esc(x.w)).filter(Boolean).join(' ')+'.';
+    const e={type:'labCase',id:'lab:'+Math.random().toString(36).slice(2),s,np,answer,options,why,shown,diagIds:labIds(s),
+      rule:np.gov.t==='wo'||np.gov.t==='wohin'?'Wechselpräposition (wo/wohin)':np.c===2?'Dativ':np.c===1?'Akkusativ':'Nominativ'};
+    e.cat=(ok,given)=>{labStat('case',ok);return ok?'case':((why[given]||{}).cat||'case');};
+    e.regen=labCase;return e;
+  }
+  return labBuild();
+}
+
+/* ---------- motor kancaları ---------- */
+const FIELD_LBL={F:'1. yer',V:'2. yer: fiil',M:'orta alan',E:'son'};
+function fieldHTML(s){
+  const groups=[];s.toks.forEach(t=>{const f=t.f||'M';const g=groups[groups.length-1];if(g&&g.f===f)g.w.push(t.w);else groups.push({f,w:[t.w]});});
+  return `<div class="sz">${groups.map(g=>`<span class="sz-${g.f}"><b>${esc(g.w.join(' '))}</b><i>${s.q&&g.f==='V'?'fiil (soruda başta)':FIELD_LBL[g.f]}</i></span>`).join('')}<span class="sz-p">${s.q?'?':'.'}</span></div>`;
+}
+EXTRA_RENDER.labBuild=e=>{
+  if(!Array.isArray(L.ans))L.ans=[];Promise.resolve().then(()=>{if(L&&L.cur===e)drawBuild();});
+  const p=e.prompt;
+  const top=p.chips?`<div class="qtitle">Cümleyi kur</div><div class="chips2">${p.chips.map(c=>`<span>${esc(c)}</span>`).join('')}</div><div class="muted" style="font-weight:700;margin:6px 0 4px">${esc(p.tr)}</div>`
+    :`<div class="qtitle">${esc(p.task)}</div><div class="prompt"><div class="bubble">${esc(p.base)}</div></div>`;
+  return{b:`${top}<div class="ansline" id="ansline"></div><div class="bank" id="bank"></div>`};
+};
+EXTRA_CHECK.labBuild=e=>{
+  const given=L.ans.map(i=>e.bank[i]);const r=diagnoseBuild(e,given);e.last=r;if(!r.ok&&r.rule)e.rule=r.rule;
+  return{ok:r.ok,note:r.ok?'':'💡 '+esc(r.why),given:given.join(' ')};
+};
+EXTRA_ANSWER.labBuild=(e,ok)=>`<div class="ans"><button onclick="speak(${jsq(e.s.text)})">🔊</button><span>${ok?'':'Doğrusu: '}${esc(e.s.text)}</span></div>${fieldHTML(e.s)}`;
+EXTRA_RENDER.labCase=e=>({b:`<div class="qtitle">Boşluğa hangisi gelir?</div><div class="bubble" style="margin-bottom:8px">${e.shown}</div>
+  <div class="muted" style="font-weight:700;margin-bottom:18px">${esc(e.np.n)} = ${esc(e.np.tr)}</div><div class="opts">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},0)"><span class="k">${i+1}</span><span>${esc(o)}</span></button>`).join('')}</div>`});
+EXTRA_ANSWER.labCase=(e,ok)=>{
+  const g=e.np.g,k=e.np.kind;const chosen=L&&L.ans!=null?e.options[L.ans]:null;const w=!ok&&chosen&&e.why[chosen];
+  const row=k==='def'||k==='ein'||k==='mein'||k==='dein'||k==='unser'?[0,1,2].map(c=>`<span class="${c===e.np.c?'on':''}">${CASE_TR[c].slice(0,3)}. ${det(k,g,c)}</span>`).join(''):'';
+  return `<div class="ans"><button onclick="speak(${jsq(e.s.text)})">🔊</button><span>${esc(e.s.text)}</span></div>${w?`<div class="note">💡 ${esc(w.why)}</div>`:`<div class="tr">${esc(govReason(e.np))}</div>`}${row&&e.np.gov.t!=='wo'&&e.np.gov.t!=='wohin'?`<div class="ctab">${esc(e.np.n)} (${G_TR[g]}): ${row}</div>`:''}`;
+};
+(function(){const st=document.createElement('style');st.textContent=`
+.chips2{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}.chips2 span{background:var(--soft);border:2px solid var(--line);border-radius:10px;padding:5px 10px;font-weight:800;font-size:15px}
+.sz{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0 6px}.sz span{display:flex;flex-direction:column;border-radius:7px;padding:2px 6px;background:rgba(0,0,0,.05)}.sz b{font-size:13px}.sz i{font-size:9px;font-style:normal;font-weight:800;opacity:.65;text-transform:uppercase}
+.sz .sz-V{background:rgba(255,150,0,.22)}.sz .sz-E{background:rgba(28,176,246,.2)}.sz .sz-F{background:rgba(88,204,2,.18)}.sz .sz-p{background:none;padding:3px 0}
+.ctab{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-weight:700;font-size:13px}.ctab span{padding:2px 7px;border-radius:7px;background:rgba(0,0,0,.05)}.ctab span.on{background:rgba(88,204,2,.3)}
+.lab-t{width:100%;border-collapse:collapse;font-size:13.5px;font-weight:700}.lab-t td,.lab-t th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}.lab-t th{font-size:11px;color:var(--muted);text-transform:uppercase}
+.lab-t .v{color:#e07b00}.lab-t .e{color:var(--blue)}`;document.head.appendChild(st);})();
+
+/* ---------- istatistik, oturumlar, ekran ---------- */
+function labStat(mode,ok){const D=S.lab||(S.lab={});const x=(D.de||(D.de={}))[mode]||(D.de[mode]={n:0,ok:0});x.n++;if(ok)x.ok++;}
+function labSession(mode){
+  const N=mode==='case'?15:12;const q=[];
+  for(let i=0;i<N;i++){const m=mode==='mix'?rnd(['build','case','trans']):mode;q.push(m==='case'?labCase():m==='trans'?labTrans():labBuild());}
+  RET_TAB='practice';begin({kind:'practice',queue:q,title:{build:'Cümleler kuruldu!',case:'Hâller oturdu!',trans:'Dönüşümler tamam!',mix:'Atölye tamam!'}[mode]});
+}
+Object.assign(CAT_DRILL,{
+  case:n=>Array.from({length:n},()=>labCase()),art:n=>Array.from({length:Math.min(n,5)},()=>labCase()),
+  order:n=>Array.from({length:n},()=>labTrans()),verb:n=>Array.from({length:Math.min(n,6)},()=>labBuild({mode:rnd(['pres','perf','modal'])}))
+});
+function labScreen(){
+  const st=(S.lab&&S.lab.de)||{};const pc=k=>st[k]&&st[k].n?` · %${Math.round(st[k].ok/st[k].n*100)} doğru`:'';
+  const t=(ic,title,sub,on)=>`<button class="tile" onclick="${on}"><span class="ic">${ic}</span><b>${title}</b><small>${sub}</small></button>`;
+  return `<button class="linkbtn" style="margin:0 0 6px;padding-left:0" onclick="PSUB='';render()">← Pratik</button><div class="h1">🧱 Cümle atölyesi</div>
+  <p class="sub">Fiili özneye göre çek, artikeli doğru hâle sok, kelimeleri doğru sıraya diz. Her yanlışta nedenini tek satırla söyler.</p>
+  <div class="tiles">${t('🧱','Cümle kur','İpuçlarından cümle'+pc('build'),"labSession('build')")}${t('🎯','Hâl ve artikel','der · den · dem'+pc('case'),"labSession('case')")}${t('🔄','Dönüştür','Soru, olumsuz, Perfekt'+pc('trans'),"labSession('trans')")}${t('🎲','Karışık','Hepsinden 12 soru',"labSession('mix')")}</div>
+  <div class="card"><h3>Cümlenin iskeleti</h3><p style="margin-top:0">Çekimli fiil hep 2. yerde. Fiilin ikinci parçası (ön ek, mastar, ortaç) en sona gider.</p>
+  <table class="lab-t"><tr><th>1. yer</th><th>2. yer</th><th>orta</th><th>son</th></tr>
+  <tr><td>Ich</td><td class="v">kaufe</td><td>heute einen Tisch</td><td></td></tr>
+  <tr><td>Heute</td><td class="v">kaufe</td><td>ich einen Tisch</td><td></td></tr>
+  <tr><td>Ich</td><td class="v">kaufe</td><td>im Supermarkt</td><td class="e">ein</td></tr>
+  <tr><td>Ich</td><td class="v">muss</td><td>einen Tisch</td><td class="e">kaufen</td></tr>
+  <tr><td>Ich</td><td class="v">habe</td><td>einen Tisch</td><td class="e">gekauft</td></tr>
+  <tr><td></td><td class="v">Kaufst</td><td>du einen Tisch?</td><td></td></tr></table></div>
+  <div class="card"><h3>Artikel tablosu</h3><table class="lab-t"><tr><th></th><th>der</th><th>die</th><th>das</th><th>ein (der/das)</th><th>eine</th></tr>
+  <tr><td>Nom.</td><td>der</td><td>die</td><td>das</td><td>ein</td><td>eine</td></tr>
+  <tr><td>Akk.</td><td class="v">den</td><td>die</td><td>das</td><td class="v">einen</td><td>eine</td></tr>
+  <tr><td>Dat.</td><td class="e">dem</td><td class="e">der</td><td class="e">dem</td><td class="e">einem</td><td class="e">einer</td></tr></table>
+  <p style="margin-bottom:0">Akkusativ'te yalnız eril değişir (der → den). <b>mit, nach, bei, von, zu, aus, seit</b> → Dativ. <b>für, durch, gegen, ohne, um</b> → Akkusativ. <b>in, an, auf</b>: nerede? → Dativ (im Park), nereye? → Akkusativ (in den Park). kein / mein / dein, "ein" gibi çekilir.</p></div>`;
+}
+{const _pHL=practiceHTML;practiceHTML=function(){
+  if(PSUB==='lab')return labScreen();
+  const h=_pHL();if(PSUB)return h;
+  return h.replace('<div class="tiles">',`<div class="tiles"><button class="tile wide" onclick="PSUB='lab';render()"><span class="ic">🧱</span><div><b>Cümle atölyesi</b><br><small>Fiil çekimi · der/den/dem · kelime sırası · anında "neden"</small></div></button>`);
+};}
+
+/* ===================== Modül 3 (de): başlangıç veri seti =====================
+   PHRASES — kalıp ifadeler (Redemittel). Satır: konu | durum (Türkçe) | Almanca | Türkçe | not (isteğe bağlı)
+   FIXES  — Türkçe konuşanların tipik A1 hataları. Satır: kategori | yanlış cümle | doğru cümle | neden
+            kategori: art · case · verb · order · prep · vocab · spell · gram (core.js teşhis kategorileri)
+   Kendi içeriğini eklemek için uygulamadaki "📦 İçerik paketleri" ekranını kullan (aynı alanlar, JSON). */
+const CHUNK_SRC=`
+tanışma|Kendini tanıtıyorsun.|Ich heiße Emir.|Benim adım Emir.|
+tanışma|Karşındakine nereli olduğunu soruyorsun (resmî).|Woher kommen Sie?|Nerelisiniz?|
+tanışma|Nereli olduğunu söylüyorsun.|Ich komme aus der Türkei.|Türkiye'denim.|die Türkei dişil: aus + Dativ → aus der Türkei.
+tanışma|Hangi şehirde oturduğunu söylüyorsun.|Ich wohne in Berlin.|Berlin'de oturuyorum.|
+tanışma|Biriyle tanıştın, memnun oldun.|Freut mich.|Memnun oldum.|
+tanışma|Arkadaşının hâlini soruyorsun.|Wie geht's?|Nasılsın?|
+tanışma|Yaşlı bir komşunun hâlini soruyorsun (resmî).|Wie geht es Ihnen?|Nasılsınız?|es geht + Dativ: dir / Ihnen.
+tanışma|İyi olduğunu söyleyip aynı soruyu geri soruyorsun.|Gut, danke. Und dir?|İyiyim, teşekkürler. Ya sen?|
+tanışma|Yaşını söylüyorsun.|Ich bin fünfundzwanzig Jahre alt.|Yirmi beş yaşındayım.|Yaş "sein" ile ve sonunda "Jahre alt".
+tanışma|Mesleğini söylüyorsun.|Ich bin Student.|Öğrenciyim.|Meslekten önce artikel yok: Ich bin Student.
+tanışma|Hangi dilleri konuştuğunu söylüyorsun.|Ich spreche Türkisch und ein bisschen Deutsch.|Türkçe ve biraz Almanca konuşuyorum.|
+kafe|Kafede kibarca kahve sipariş ediyorsun.|Ich hätte gern einen Kaffee.|Bir kahve alabilir miyim?|"Ich hätte gern" en kibar sipariş kalıbı.
+kafe|Hesabı istiyorsun.|Die Rechnung, bitte.|Hesap, lütfen.|
+kafe|Arkadaşınla ayrı ayrı ödemek istiyorsunuz.|Wir zahlen getrennt.|Ayrı ayrı ödüyoruz.|
+kafe|Bir masanın boş olup olmadığını soruyorsun.|Ist hier noch frei?|Burası boş mu?|
+kafe|Garsondan menüyü istiyorsun.|Die Speisekarte, bitte.|Menü, lütfen.|
+kafe|Yemeği çok beğendin.|Das schmeckt sehr gut.|Bu çok lezzetli.|
+kafe|Ödüyorsun, para üstünü bahşiş olarak bırakıyorsun.|Stimmt so.|Üstü kalsın.|
+alışveriş|Bir şeyin fiyatını soruyorsun.|Was kostet das?|Bu ne kadar?|
+alışveriş|Mağazada ceket aradığını söylüyorsun.|Ich suche eine Jacke.|Bir ceket arıyorum.|
+alışveriş|Kartla ödeyip ödeyemeyeceğini soruyorsun.|Kann ich mit Karte zahlen?|Kartla ödeyebilir miyim?|
+alışveriş|Satıcı yardım teklif ediyor, sen sadece bakıyorsun.|Ich schaue nur, danke.|Sadece bakıyorum, teşekkürler.|
+alışveriş|Bir kıyafeti denemek istiyorsun.|Kann ich das anprobieren?|Bunu deneyebilir miyim?|anprobieren ayrılabilir değil ama modal ile mastar sonda.
+alışveriş|Ürünü almaya karar verdin.|Ich nehme das.|Bunu alıyorum.|
+alışveriş|Bir büyük beden istiyorsun.|Haben Sie das eine Nummer größer?|Bunun bir büyük bedeni var mı?|
+yol|İstasyona nasıl gideceğini soruyorsun.|Wie komme ich zum Bahnhof?|İstasyona nasıl giderim?|zu + dem → zum.
+yol|En yakın eczaneyi soruyorsun.|Wo ist die nächste Apotheke?|En yakın eczane nerede?|
+yol|Birine dümdüz gitmesini söylüyorsun.|Gehen Sie geradeaus.|Dümdüz gidin.|
+yol|Birine sağa dönmesini söylüyorsun.|Biegen Sie rechts ab.|Sağa dönün.|abbiegen ayrılabilir: biegen … ab.
+yol|Bir yerin uzak olup olmadığını soruyorsun.|Ist das weit von hier?|Buradan uzak mı?|
+yol|Gişeden Münih'e bilet istiyorsun.|Eine Fahrkarte nach München, bitte.|Münih'e bir bilet, lütfen.|Şehirlere "nach".
+yol|Bir sonraki trenin saatini soruyorsun.|Wann fährt der nächste Zug?|Bir sonraki tren ne zaman kalkıyor?|
+randevu|Doktordan randevu almak istiyorsun.|Ich möchte einen Termin machen.|Randevu almak istiyorum.|
+randevu|Pazartesi saat onun uygun olup olmadığını soruyorsun.|Passt Ihnen Montag um zehn?|Pazartesi saat on size uyar mı?|passen + Dativ: Ihnen.
+randevu|Telefonu açınca kendini tanıtıyorsun.|Hier ist Emir Yılmaz.|Ben Emir Yılmaz.|Telefonda "Ich bin" değil "Hier ist".
+randevu|On dakika geç kalacağını bildiriyorsun.|Ich komme zehn Minuten später.|On dakika geç geleceğim.|
+randevu|Randevuyu iptal etmek zorundasın.|Ich muss den Termin absagen.|Randevuyu iptal etmem gerekiyor.|
+randevu|Daha sonra tekrar arayacağını söylüyorsun.|Ich rufe später noch einmal an.|Sonra tekrar arayacağım.|anrufen ayrılabilir: rufe … an.
+sınıf|Söylenen şeyi anlamadın.|Das verstehe ich nicht.|Bunu anlamıyorum.|
+sınıf|Öğretmenden tekrar etmesini istiyorsun.|Können Sie das bitte wiederholen?|Bunu tekrar edebilir misiniz lütfen?|
+sınıf|Karşındakinden daha yavaş konuşmasını istiyorsun.|Bitte sprechen Sie langsamer.|Lütfen daha yavaş konuşun.|
+sınıf|Bir kelimenin anlamını soruyorsun.|Was bedeutet „Termin“?|"Termin" ne demek?|
+sınıf|Bir kelimenin nasıl yazıldığını soruyorsun.|Wie schreibt man das?|Bu nasıl yazılır?|
+sınıf|"masa"nın Almancasını soruyorsun.|Wie sagt man „masa“ auf Deutsch?|Almancada "masa" nasıl denir?|
+rica|Birinin dikkatini çekiyor ya da özür diliyorsun.|Entschuldigung!|Affedersiniz!|
+rica|Biri sana teşekkür etti.|Gern geschehen.|Rica ederim.|
+rica|Birinden yardım istiyorsun.|Können Sie mir helfen?|Bana yardım edebilir misiniz?|helfen + Dativ: mir.
+rica|Biri özür diledi, sorun olmadığını söylüyorsun.|Kein Problem.|Sorun değil.|
+rica|Çok kibarca pencereyi kapatmasını rica ediyorsun.|Könnten Sie bitte das Fenster schließen?|Pencereyi kapatabilir misiniz lütfen?|Könnten = daha kibar "können".
+durum|Acıktın.|Ich habe Hunger.|Acıktım.|Almanca "açlığım var" der: haben + Hunger.
+durum|Susadın.|Ich habe Durst.|Susadım.|
+durum|Üşüyorsun.|Mir ist kalt.|Üşüyorum.|"Ich bin kalt" = soğuk bir insanım! Üşümek: mir ist kalt.
+durum|Başın ağrıyor.|Ich habe Kopfschmerzen.|Başım ağrıyor.|
+durum|Çok yorgunsun.|Ich bin sehr müde.|Çok yorgunum.|
+durum|Bir şey hoşuna gidiyor.|Das gefällt mir.|Bu hoşuma gidiyor.|gefallen + Dativ: mir.
+durum|Şu an hiç vaktin yok.|Ich habe keine Zeit.|Vaktim yok.|
+zaman|Saati soruyorsun.|Wie spät ist es?|Saat kaç?|
+zaman|Bir şeyin saat kaçta olduğunu soruyorsun.|Um wie viel Uhr?|Saat kaçta?|
+zaman|Arkadaşına hafta sonu planını soruyorsun.|Was machst du am Wochenende?|Hafta sonu ne yapıyorsun?|
+zaman|Bir teklifi memnuniyetle kabul ediyorsun.|Gute Idee! Gern.|İyi fikir! Memnuniyetle.|
+zaman|Bir teklifi kibarca reddediyorsun.|Leider kann ich nicht.|Maalesef yapamam.|
+zaman|Arkadaşına birlikte sinemaya gitmeyi teklif ediyorsun.|Wollen wir zusammen ins Kino gehen?|Birlikte sinemaya gidelim mi?|Nereye? → in + Akk: ins Kino.
+zaman|Arkadaşının doğum gününü kutluyorsun.|Alles Gute zum Geburtstag!|Doğum günün kutlu olsun!|
+zaman|Cuma günü vedalaşırken iyi dileklerini söylüyorsun.|Schönes Wochenende!|İyi hafta sonları!|
+zaman|Yarın görüşmek üzere vedalaşıyorsun.|Bis morgen!|Yarın görüşürüz!|`;
+
+const FIX_SRC=`
+case|Ich habe ein Bruder.|Ich habe einen Bruder.|haben Akkusativ ister; Bruder eril: ein → einen.
+art|Das ist eine Buch.|Das ist ein Buch.|Buch nötr (das Buch): ein Buch.
+art|Der Lampe ist neu.|Die Lampe ist neu.|Lampe dişil: die Lampe.
+art|Die Mädchen spielt im Garten.|Das Mädchen spielt im Garten.|-chen ile biten isimler her zaman das.
+art|Ich bin ein Student.|Ich bin Student.|Meslek ve milliyetten önce artikel kullanılmaz.
+art|Ich trinke einen Milch.|Ich trinke Milch.|Milch dişil ve sayılamaz; genel anlamda artikelsiz: Ich trinke Milch.
+case|Ich sehe der Mann.|Ich sehe den Mann.|sehen Akkusativ ister: der → den.
+case|Ich helfe meine Mutter.|Ich helfe meiner Mutter.|helfen Dativ ister: meine → meiner.
+case|Ich fahre mit der Bus.|Ich fahre mit dem Bus.|mit + Dativ: der Bus → dem Bus.
+case|Ich wohne bei meine Eltern.|Ich wohne bei meinen Eltern.|bei + Dativ; çoğul Dativ: meinen Eltern.
+case|Das Geschenk ist für dir.|Das Geschenk ist für dich.|für + Akkusativ: du → dich.
+case|Kannst du mich helfen?|Kannst du mir helfen?|helfen Dativ ister: mich → mir.
+case|Ich gebe den Kind ein Buch.|Ich gebe dem Kind ein Buch.|Kime? → Dativ: das Kind → dem Kind.
+case|Wir gehen in der Park.|Wir gehen in den Park.|Nereye? (hareket) → in + Akkusativ: in den Park.
+case|Ich bin in den Park.|Ich bin im Park.|Nerede? → in + Dativ: in dem → im Park.
+case|Er hat keine Hund.|Er hat keinen Hund.|haben + Akkusativ; Hund eril: kein → keinen.
+case|Ich komme aus die Türkei.|Ich komme aus der Türkei.|aus + Dativ: die Türkei → der Türkei.
+case|Wie geht es dich?|Wie geht es dir?|"Wie geht es" Dativ ister: dir / Ihnen.
+case|Ich rufe dir morgen an.|Ich rufe dich morgen an.|anrufen Akkusativ ister: dich.
+case|Ich lerne seit zwei Jahre Deutsch.|Ich lerne seit zwei Jahren Deutsch.|seit + Dativ; çoğul Dativ -n alır: Jahren.
+verb|Er kommen aus Izmir.|Er kommt aus Izmir.|er / sie / es → -t: er kommt.
+verb|Du arbeite viel.|Du arbeitest viel.|du → -st; kök -t ile bitince araya e girer: arbeitest.
+verb|Ich habe nach Berlin gefahren.|Ich bin nach Berlin gefahren.|Yer değiştiren fiiller (fahren, gehen, kommen) Perfekt'te sein alır.
+verb|Ich bin das Buch gelesen.|Ich habe das Buch gelesen.|lesen nesne alır, yer değiştirmez → haben.
+verb|Er lest gern.|Er liest gern.|lesen düzensiz: du liest, er liest (e → ie).
+verb|Du fahrst zu schnell.|Du fährst zu schnell.|fahren düzensiz: du fährst, er fährt (a → ä).
+verb|Wir haben gestern Fußball gespielen.|Wir haben gestern Fußball gespielt.|Düzenli fiil: ge + kök + t → gespielt.
+verb|Ich habe zwanzig Jahre alt.|Ich bin zwanzig Jahre alt.|Yaş sein ile söylenir: Ich bin … Jahre alt.
+vocab|Ich bin zwanzig Jahre.|Ich bin zwanzig Jahre alt.|Yaşın sonunda "alt" şart: zwanzig Jahre alt.
+vocab|Ich bin Hunger.|Ich habe Hunger.|Açlık ve susuzluk haben ile: Ich habe Hunger / Durst.
+vocab|Ich bin kalt.|Mir ist kalt.|"Ich bin kalt" = soğuk bir insanım. Üşümek: Mir ist kalt.
+order|Heute ich gehe ins Kino.|Heute gehe ich ins Kino.|Fiil 2. sırada: Heute + gehe + ich.
+order|Morgen wir fahren nach Hamburg.|Morgen fahren wir nach Hamburg.|Zamanla başlayınca fiil yine 2. sırada, özne fiilden sonra.
+order|Ich kann nicht kommen morgen.|Ich kann morgen nicht kommen.|Mastar en sona; nicht mastarın hemen önüne.
+order|Ich stehe auf um sieben.|Ich stehe um sieben auf.|Ayrılabilen ön ek (auf) cümlenin en sonuna gider.
+order|Ich habe gekauft ein Auto.|Ich habe ein Auto gekauft.|Perfekt'te ortaç (gekauft) en sona gider.
+order|Wo du wohnst?|Wo wohnst du?|W-sorusunda fiil 2. sırada: Wo + wohnst + du.
+order|Ich möchte essen eine Pizza.|Ich möchte eine Pizza essen.|möchte + mastar: mastar en sona.
+order|Ich weiß, dass er ist krank.|Ich weiß, dass er krank ist.|dass'tan sonra çekimli fiil en sona gider.
+gram|Ich mag nicht Kaffee.|Ich mag keinen Kaffee.|İsmi olumsuz yaparken kein kullanılır: keinen Kaffee.
+gram|Ich habe nicht ein Auto.|Ich habe kein Auto.|ein + isim olumsuzu kein: kein Auto.
+prep|Ich gehe zu Hause.|Ich gehe nach Hause.|Eve gitmek: nach Hause. Evde olmak: zu Hause.
+prep|Ich bin nach Hause.|Ich bin zu Hause.|Evde olmak: zu Hause.
+prep|Ich fahre zu Berlin.|Ich fahre nach Berlin.|Şehir ve (artikelsiz) ülkelere: nach.
+prep|Ich warte für den Bus.|Ich warte auf den Bus.|Beklemek: warten auf + Akkusativ.
+prep|Der Kurs beginnt in Montag.|Der Kurs beginnt am Montag.|Günlerle am: am Montag.
+prep|Wir treffen uns um Abend.|Wir treffen uns am Abend.|Günün bölümleri: am Morgen, am Abend (ama in der Nacht).
+prep|Der Film beginnt am acht Uhr.|Der Film beginnt um acht Uhr.|Saatle um: um acht Uhr.
+prep|Ich gehe in die Arzt.|Ich gehe zum Arzt.|Bir kişiye gitmek: zu + Dativ → zum Arzt.
+spell|Ich wohne in der stadt.|Ich wohne in der Stadt.|Almancada bütün isimler büyük harfle başlar.
+spell|Ich mochte einen Tee.|Ich möchte einen Tee.|mochte (severdim) ≠ möchte (isterim). Umlaut anlamı değiştirir.
+spell|Das Wetter ist schon.|Das Wetter ist schön.|schon = zaten, schön = güzel.
+spell|Wir sehen uns Morgen.|Wir sehen uns morgen.|morgen (yarın) zarftır, küçük yazılır; der Morgen (sabah) isimdir.`;
+
+const PHRASES=CHUNK_SRC.trim().split('\n').map((l,i)=>{const [k,s,de,tr,n]=l.split('|').map(x=>x.trim());return{id:'ck'+i,k,s,de,tr,n:n||''};});
+const FIXES=FIX_SRC.trim().split('\n').map((l,i)=>{const [cat,bad,good,why]=l.split('|').map(x=>x.trim());return{id:'fx'+i,cat,bad,good,why};});
+
+/* ===================== Modül 3 (de): kalıp ifadeler + hata avı =====================
+   Veri: data/chunks.js (PHRASES, FIXES) + kullanıcı paketleri (packs.js).
+   Kalıp: durum → doğru ifadeyi seç (ckPick) · dinle → hangi durumda söylenir (ckListen) · kelimelerden diz (ckBuild)
+   Hata avı: hatalı kelimeye dokun (fixTap) → öğe oturunca cümleyi düzelterek yaz (fixType).
+   Seçim boxPick ile (packs.js, Leitner kutuları); teşhis kategorisi: chunk / listen / FIXES[].cat. */
+CAT_INFO.chunk=['Kalıp ifadeler','Kalıbı tek parça öğren: Ich hätte gern …, Können Sie …? Durumu hayal edip yüksek sesle söyle.'];
+const ckToks=s=>s.replace(/[.,!?„“"]/g,'').split(/\s+/).filter(Boolean);
+const ckEnd=s=>(s.trim().match(/[.!?]$/)||['.'])[0];
+const ckOpts=(e,de)=>`<div class="opts">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},${de?1:0})"><span class="k">${i+1}</span><span>${esc(o)}</span></button>`).join('')}</div>`;
+const ckAns=c=>`<div class="ans"><button onclick="speak(${jsq(c.de)})">🔊</button><span>${esc(c.de)}</span></div><div class="tr">${esc(c.tr)}</div>${c.n?`<div class="note">💡 ${esc(c.n)}</div>`:''}`;
+function ckOthers(c,n,key){
+  const same=shuffle(PHRASES.filter(x=>x!==c&&x.k===c.k)),other=shuffle(PHRASES.filter(x=>x!==c&&x.k!==c.k));
+  const out=[],seen=new Set([c[key]]);for(const x of same.slice(0,2).concat(other)){if(out.length>=n)break;if(!seen.has(x[key])){seen.add(x[key]);out.push(x);}}return out;
+}
+function ckPick(c){
+  c=c||boxPick(PHRASES,x=>x.id,1)[0];const e={type:'ckPick',c,options:shuffle([c.de].concat(ckOthers(c,3,'de').map(x=>x.de))),answer:c.de,rule:'Kalıp: '+c.k,diagIds:[]};
+  e.cat=boxCat(e,'chunk',c.id);e.regen=()=>ckPick(c);return e;
+}
+EXTRA_RENDER.ckPick=e=>({b:`<div class="ac-tag">Kalıp ifade · ${esc(e.c.k)}</div><div class="qtitle">Bu durumda ne dersin?</div><div class="prompt"><div class="bubble">${esc(e.c.s)}</div></div>${ckOpts(e,1)}`});
+EXTRA_ANSWER.ckPick=e=>ckAns(e.c);
+function ckListen(c){
+  c=c||boxPick(PHRASES,x=>x.id,1)[0];const e={type:'ckListen',c,options:shuffle([c.s].concat(ckOthers(c,3,'s').map(x=>x.s))),answer:c.s,rule:'Kalıp: dinleyip anlama',diagIds:[],say:c.de};
+  e.cat=boxCat(e,'listen',c.id);e.regen=()=>ckListen(c);return e;
+}
+EXTRA_RENDER.ckListen=e=>{
+  if(!L.checked)setTimeout(()=>{if(L&&L.cur===e&&!L.checked)speak(e.c.de);},300);
+  return{b:`<div class="ac-tag">Kalıp ifade · dinleme</div><div class="qtitle">Dinle: bunu hangi durumda söylersin?</div>
+  <div class="spkrow"><button class="spk big" onclick="speak(${jsq(e.c.de)})">🔊</button><button class="spk slow" onclick="speak(${jsq(e.c.de)},{slow:1})">🐢</button></div>
+  ${ckOpts(e,0)}<button class="linkbtn" id="ckshow" onclick="ckShow()">🔇 Şu an dinleyemiyorum (metni göster)</button>`};
+};
+EXTRA_ANSWER.ckListen=e=>ckAns(e.c);
+function ckShow(){const b=$('#ckshow');if(b&&L)b.outerHTML=`<div class="bubble" style="margin-top:8px">${esc(L.cur.c.de)}</div>`;}
+function ckBuild(c){
+  c=c||boxPick(PHRASES,x=>x.id,1)[0];const tk=ckToks(c.de);
+  const extra=shuffle(PHRASES.filter(x=>x!==c).flatMap(x=>ckToks(x.de))).find(w=>!tk.some(t=>t.toLowerCase()===w.toLowerCase()));
+  const e={type:'ckBuild',c,tk,bank:shuffle(tk.concat(extra?[extra]:[])),extra,rule:'Kalıp: '+c.k,diagIds:[]};
+  e.cat=boxCat(e,'chunk',c.id);e.regen=()=>ckBuild(c);return e;
+}
+EXTRA_RENDER.ckBuild=e=>{
+  if(!Array.isArray(L.ans))L.ans=[];Promise.resolve().then(()=>{if(L&&L.cur===e)drawBuild();});
+  return{b:`<div class="ac-tag">Kalıp ifade · ${esc(e.c.k)}</div><div class="qtitle">Durumu Almanca söyle</div><div class="prompt"><div class="bubble">${esc(e.c.s)}<br><small class="muted">${esc(e.c.tr)}</small></div></div><div class="ansline" id="ansline"></div><div class="bank" id="bank"></div>`};
+};
+EXTRA_CHECK.ckBuild=e=>{
+  if(!Array.isArray(L.ans)||!L.ans.length)return null;const g=L.ans.map(i=>e.bank[i]);const ok=g.join(' ')===e.tk.join(' ');
+  let note='';if(!ok){if(e.extra&&g.includes(e.extra))note=`Fazladan kelime: "${esc(e.extra)}".`;else if(g.length<e.tk.length)note='Eksik kelime var.';else note='Kelimeler doğru, sıra farklı.';}
+  return{ok,note,given:g.join(' ')};
+};
+EXTRA_ANSWER.ckBuild=e=>ckAns(e.c);
+const ckN=n=>{const its=boxPick(PHRASES,x=>x.id,n);return its.map(c=>{const b=boxGet(c.id).b;return b>=2?(Math.random()<0.5?ckBuild(c):ckListen(c)):b===1?(Math.random()<0.5?ckListen(c):ckBuild(c)):ckPick(c);});};
+
+/* ---------- hata avı ---------- */
+const fxClean=w=>w.replace(/[.,!?„“"]/g,'');
+/* yanlış cümlede değişen kelime aralığı (önek/sonek karşılaştırması); eksik kelimede komşular kabul */
+function fxSpan(f){
+  const a=f.bad.split(/\s+/).map(fxClean),b=f.good.split(/\s+/).map(fxClean);let p=0;while(p<a.length&&p<b.length&&a[p]===b[p])p++;
+  let s=0;while(s<a.length-p&&s<b.length-p&&a[a.length-1-s]===b[b.length-1-s])s++;
+  const lo=p,hi=a.length-1-s;const acc=[];if(hi>=lo){for(let i=lo;i<=hi;i++)acc.push(i);}else{if(p>0)acc.push(p-1);if(p<a.length)acc.push(p);}return acc;
+}
+function fxRule(f){return 'Hata avı: '+catName(f.cat);}
+function fixTap(f){
+  const e={type:'fixTap',f,w:f.bad.split(/\s+/),acc:fxSpan(f),rule:fxRule(f),diagIds:[]};e.cat=boxCat(e,f.cat,f.id);e.regen=()=>fixTap(f);return e;
+}
+EXTRA_RENDER.fixTap=e=>({b:`<div class="ac-tag">Hata avı · ${esc(catName(e.f.cat))}</div><div class="qtitle">Bu cümlede bir hata var. Hatalı kelimeye dokun.</div>
+  <div class="fx-w">${e.w.map((w,i)=>`<button class="tok" id="fx${i}" onclick="fxSel(${i})">${esc(w)}</button>`).join('')}</div>
+  <div class="muted" style="font-weight:700;margin-top:10px">Eksik bir kelime varsa, boşluğun hemen yanındaki kelimeye dokun.</div>`});
+function fxSel(i){if(!L||L.checked)return;L.ans=i;$$('.fx-w .tok').forEach((b,j)=>b.classList.toggle('sel',j===i));$('#chk').disabled=false;}
+EXTRA_CHECK.fixTap=e=>{
+  if(L.ans==null)return null;const ok=e.acc.includes(L.ans);
+  $$('.fx-w .tok').forEach((b,j)=>{b.disabled=true;if(e.acc.includes(j))b.classList.add('good');else if(j===L.ans)b.classList.add('bad');});
+  return{ok,note:'',given:e.w[L.ans]};
+};
+const fxAns=(e,ok)=>`<div class="ans"><button onclick="speak(${jsq(e.f.good)})">🔊</button><span>${ok?'':'Doğrusu: '}${esc(e.f.good)}</span></div><div class="note">💡 ${esc(e.f.why)}</div>`;
+EXTRA_ANSWER.fixTap=fxAns;
+function fixType(f){const e={type:'fixType',f,rule:fxRule(f),diagIds:[]};e.cat=boxCat(e,f.cat,f.id);e.regen=()=>fixType(f);return e;}
+EXTRA_RENDER.fixType=e=>({b:`<div class="ac-tag">Hata avı · yazarak düzelt</div><div class="qtitle">Cümleyi düzelterek yaz</div>
+  <div class="prompt"><div class="bubble fx-bad">${esc(e.f.bad)}</div></div>${typeBox('Doğru cümleyi yaz…')}
+  <div class="uml">${['ä','ö','ü','ß','Ä','Ö','Ü'].map(c=>`<button onmousedown="event.preventDefault()" onclick="insCh('${c}')">${c}</button>`).join('')}</div>`});
+const fxNorm=s=>String(s).replace(/[„“"]/g,'').replace(/\s+/g,' ').trim().replace(/\s*[.!?]+$/,'').replace(/\s+([,?!.])/g,'$1');
+EXTRA_CHECK.fixType=e=>{
+  const inp=$('#inp');const g=inp.value;if(!g.trim())return null;inp.readOnly=true;
+  const a=fxNorm(g),b=fxNorm(e.f.good);let ok=a===b,note='';
+  if(!ok&&a.toLowerCase()===b.toLowerCase()){if(e.f.cat==='spell')note='Büyük / küçük harf hatası: Almancada isimler büyük, diğer kelimeler küçük yazılır.';else{ok=true;note='Büyük / küçük harfe dikkat.';}}
+  else if(!ok&&fxNorm(e.f.bad)===a)note='Cümleyi değiştirmeden yazdın.';
+  return{ok,note,given:g};
+};
+EXTRA_ANSWER.fixType=fxAns;
+const fxEx=f=>boxGet(f.id).b>=1?fixType(f):fixTap(f);
+const fxN=(n,cat)=>boxPick(cat?FIXES.filter(f=>f.cat===cat):FIXES,x=>x.id,n).map(fxEx);
+
+/* ---------- oturumlar, teşhis turları, ekran ---------- */
+function m3Session(mode){
+  const q=mode==='chunk'?ckN(12):fxN(12);
+  RET_TAB='practice';begin({kind:'practice',queue:q,title:mode==='chunk'?'Kalıplar tamam!':'Hata avı tamam!'});
+}
+CAT_DRILL.chunk=n=>ckN(Math.min(n,12));
+['case','art','order','verb'].forEach(k=>{const old=CAT_DRILL[k];CAT_DRILL[k]=n=>{const f=fxN(Math.min(4,n),k);return (old?old(n-f.length):[]).concat(f);};});
+['prep','spell','vocab','gram'].forEach(k=>{CAT_DRILL[k]=n=>fxN(Math.min(n,6),k);});
+(function(){const st=document.createElement('style');st.textContent=`
+.fx-w{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}.fx-w .tok.sel{border-color:var(--blue);background:rgba(28,176,246,.12)}
+.fx-w .tok.good{border-color:var(--green);background:rgba(88,204,2,.18)}.fx-w .tok.bad{border-color:var(--red);background:rgba(255,75,75,.15)}
+.fx-bad{text-decoration:underline wavy rgba(255,75,75,.7);text-underline-offset:5px}`;document.head.appendChild(st);})();
+{const _lsM3=labScreen;labScreen=function(){
+  const st=(S.lab&&S.lab.box)||{};const due=a=>a.filter(x=>{const r=st[x.id];return !r||r.due<=Date.now();}).length;
+  const t=(ic,title,sub,on)=>`<button class="tile" onclick="${on}"><span class="ic">${ic}</span><b>${title}</b><small>${sub}</small></button>`;
+  const tiles=`<div class="tiles">${t('💬','Kalıp ifadeler',`Kafe, yol, randevu… · ${due(PHRASES)} sırada`,"m3Session('chunk')")}${t('🔎','Hata avı',`Tipik hatalar · ${due(FIXES)} sırada`,"m3Session('fix')")}</div>`;
+  return _lsM3().replace('<div class="card"><h3>Cümlenin iskeleti',tiles+'<div class="card"><h3>Cümlenin iskeleti');
+};}
+
+/* ===================== Modül 3: içerik paketleri + ortak aralıklı seçim (iki uygulamada aynı dosya) =====================
+   Kullanıcı kendi içeriğini JSON paket olarak ekler. Paketler ilerleme kaydından AYRI tutulur: localStorage[KEY+'.packs']
+   (otomatik kopyaları şişirmesin diye), ama indirilen yedeğe "packs" alanı olarak girer ve yedek yüklenince geri gelir.
+   Paket biçimi (ayrıntı: _src/CONTENT_SCHEMA.md):
+   { "kind":"content-pack", "app":"emirsweg-de-a1" | "emirsway-en-b2", "id":"kisa-ad", "title":"Başlık",
+     de → "chunks":[…], "fixes":[…], "nouns":[…]      en → "passages":[…], "daily":[…], "para":[…], "reg":[…], "coll":[…], "builds":[…] }
+   Güvenlik: yalnız bilinen alanlar okunur, metinlerde < ve > reddedilir, uzunluk ve adet sınırları vardır;
+   tüm metinler ekranda esc() ile basılır. Hatalı öğeler atlanır, geçerliler eklenir (önizlemede gösterilir). */
+
+/* ---------- ortak Leitner kutuları: S.lab.box[id] = {b,n,ok,due} ---------- */
+const BOX_DAYS=[0,1,3,7,16,35];
+function boxGet(id){const D=S.lab||(S.lab={});const B=D.box||(D.box={});return B[id]||{b:0,n:0,ok:0,due:0};}
+function boxMark(id,ok){
+  const D=S.lab||(S.lab={});const B=D.box||(D.box={});const x=B[id]||(B[id]={b:0,n:0,ok:0,due:0});x.n++;
+  if(ok){x.ok++;x.b=Math.min(BOX_DAYS.length-1,x.b+1);x.due=Date.now()+BOX_DAYS[x.b]*DAY;}else{x.b=0;x.due=Date.now()+MIN10;}
+}
+/* zamanı gelenler (en zayıf önce) > hiç görülmeyenler > zamanı gelmeyenler */
+function boxPick(list,idOf,n){
+  const B=(S.lab&&S.lab.box)||{},now=Date.now();
+  const sc=x=>{const r=B[idOf(x)];if(!r)return 1+Math.random();if(r.due<=now)return 2+(r.n-r.ok)/r.n+Math.random()*0.5;return -r.b-Math.random();};
+  return list.map(x=>[sc(x),x]).sort((a,b)=>b[0]-a[0]).slice(0,n).map(x=>x[1]);
+}
+function boxCat(e,cat,id){return ok=>{if(!e.retry)boxMark(id,ok);return cat;};}
+
+/* ---------- depolama ---------- */
+const PK_KEY=KEY+'.packs',PK_MAX=1500000;
+function pkAll(){try{const o=JSON.parse(localStorage.getItem(PK_KEY));return o&&typeof o==='object'?o:{};}catch(e){return {};}}
+function pkStore(o){try{localStorage.setItem(PK_KEY,JSON.stringify(o));return true;}catch(e){toast('❌ Depolama dolu: paket kaydedilemedi');return false;}}
+
+/* ---------- doğrulama ---------- */
+const pkS=(x,max)=>typeof x==='string'&&x.trim()!==''&&x.length<=max&&!/[<>]/.test(x);
+function pkNeed(x,f){if(!x||typeof x!=='object'||Array.isArray(x))throw 'nesne değil';for(const [k,m] of Object.entries(f))if(!pkS(x[k],m))throw `"${k}" eksik, çok uzun (>${m}) ya da < > içeriyor`;}
+const pkOpt=(v,m)=>v==null||v===''?'':pkS(v,m)?v.trim():(()=>{throw `isteğe bağlı alan çok uzun ya da < > içeriyor (>${m})`;})();
+function pkArr(v,name,min,max,m){
+  if(!Array.isArray(v)||v.length<min||v.length>max)throw `"${name}" ${min}–${max} öğelik bir liste olmalı`;
+  v.forEach((s,i)=>{if(!pkS(s,m))throw `"${name}"[${i}] boş, çok uzun ya da < > içeriyor`;});
+  if(new Set(v.map(s=>s.trim())).size!==v.length)throw `"${name}" içinde aynı öğe iki kez var`;return v.map(s=>s.trim());
+}
+function pkPassage(x,maxP){
+  pkNeed(x,{t:120});const paras=pkArr(x.paras,'paras',1,maxP,2500);
+  if(!Array.isArray(x.qs)||!x.qs.length||x.qs.length>15)throw '"qs" 1–15 soruluk bir liste olmalı';
+  const warn=[];const qs=x.qs.map((q,i)=>{try{
+    if(!q||!QT[q.type])throw `type şunlardan biri olmalı: ${Object.keys(QT).join(', ')}`;
+    const p=q.p==null?0:q.p;if(!Number.isInteger(p)||p<0||p>=paras.length)throw '"p" geçerli bir paragraf sırası değil (0’dan başlar)';
+    const o={type:q.type,p,why:(pkNeed(q,{why:600}),q.why.trim())};
+    if(q.type==='sum'){pkNeed(q,{intro:300});o.intro=q.intro.trim();o.o=pkArr(q.o,'o',6,6,300);}
+    else if(q.type==='ins'){pkNeed(q,{s:300,marked:3000});if(!['[A]','[B]','[C]','[D]'].every(m=>q.marked.includes(m)))throw '"marked" içinde [A] [B] [C] [D] işaretleri olmalı';
+      if(!['A','B','C','D'].includes(q.a))throw '"a" A, B, C ya da D olmalı';Object.assign(o,{s:q.s.trim(),marked:q.marked.trim(),a:q.a});}
+    else{pkNeed(q,{q:300});o.q=q.q.trim();o.o=pkArr(q.o,'o',3,5,300);o.hl=pkOpt(q.hl,300);}
+    return o;}catch(err){warn.push(`qs[${i}] atlandı: ${err}`);return null;}}).filter(Boolean);
+  if(!qs.length)throw 'geçerli soru kalmadı. '+warn[0];
+  return{t:x.t.trim(),topic:pkOpt(x.topic,60)||'Kendi metnim',paras,qs,_w:warn};
+}
+const PK_FIXCATS=['art','case','verb','order','prep','vocab','spell','gram'];
+const PK_SPEC=CORE_LANG==='de'?{
+  chunks:{max:400,lbl:'kalıp ifade',fn:x=>{pkNeed(x,{s:200,de:160,tr:160});return{k:pkOpt(x.k,30)||'paketim',s:x.s.trim(),de:x.de.trim(),tr:x.tr.trim(),n:pkOpt(x.n,240)};}},
+  fixes:{max:400,lbl:'hata cümlesi',fn:x=>{pkNeed(x,{bad:200,good:200,why:300});if(!PK_FIXCATS.includes(x.cat))throw `"cat" şunlardan biri olmalı: ${PK_FIXCATS.join(', ')}`;
+    if(x.bad.trim()===x.good.trim())throw '"bad" ile "good" aynı';return{cat:x.cat,bad:x.bad.trim(),good:x.good.trim(),why:x.why.trim()};}},
+  nouns:{max:400,lbl:'isim',fn:x=>{if(!x||!/^[A-ZÄÖÜ][a-zäöüß]{1,24}$/.test(x.n||''))throw '"n" büyük harfle başlayan tek bir isim olmalı (ör. Tisch)';
+    if(!['m','f','n'].includes(x.g))throw '"g" m, f ya da n olmalı';const tags=['thing','food','drink','read','person','family'];
+    if(!tags.includes(x.tag))throw `"tag" şunlardan biri olmalı: ${tags.join(', ')}`;pkNeed(x,{tr:60});return{n:x.n,g:x.g,tr:x.tr.trim(),tag:x.tag};}}
+}:{
+  passages:{max:30,lbl:'akademik metin',fn:x=>pkPassage(x,8)},
+  daily:{max:60,lbl:'günlük metin',fn:x=>Object.assign(pkPassage(x,4),{kind:'daily'})},
+  para:{max:300,lbl:'paraphrase',fn:x=>{pkNeed(x,{src:400});const models=pkArr(x.models,'models',1,4,400),keys=pkArr(x.keys,'keys',2,10,200);
+    keys.forEach(k=>{if(!/^[^:]{1,30}:[^:]+$/.test(k))throw `"keys" öğesi "etiket:eş1,eş2" biçiminde olmalı: ${k}`;});
+    const d=pkArr(x.d,'d',1,4,500);d.forEach(s=>{if(!s.includes('|'))throw '"d" öğesi "yanlış cümle|neden yanlış" biçiminde olmalı';});
+    return{src:x.src.trim(),models,keys,keep:x.keep==null?[]:pkArr(x.keep,'keep',0,12,30),d,tip:pkOpt(x.tip,300)||'Yapıyı ve kelimeleri değiştir, anlamı koru.'};}},
+  reg:{max:400,lbl:'üslup',fn:x=>{pkNeed(x,{s:300,a:60,why:300});if(!/\[[^\]]+\]/.test(x.s))throw '"s" içinde [köşeli parantezli] gündelik ifade olmalı';
+    return{s:x.s.trim(),a:x.a.trim(),d:pkArr(x.d,'d',2,4,60),why:x.why.trim()};}},
+  coll:{max:400,lbl:'eşdizim',fn:x=>{pkNeed(x,{s:300,a:40,why:300});if(!x.s.includes('___'))throw '"s" içinde ___ boşluğu olmalı';
+    return{s:x.s.trim(),a:x.a.trim(),d:pkArr(x.d,'d',2,4,40),why:x.why.trim()};}},
+  builds:{max:400,lbl:'Build a Sentence',fn:x=>{pkNeed(x,{q:200,a:200});const n=x.a.trim().split(/\s+/).length;if(n<3||n>18)throw '"a" 3–18 kelime olmalı';
+    const c=x.cat||'order';if(!['order','verb','gram','prep','vocab'].includes(c))throw '"cat" order, verb, gram, prep ya da vocab olmalı';
+    const xw=pkOpt(x.x,30);if(xw&&/\s/.test(xw))throw '"x" (çeldirici) tek kelime olmalı';
+    return{q:x.q.trim(),a:x.a.trim().replace(/[.?!]$/,''),x:xw,why:pkOpt(x.why,300),cat:c,end:/\?$/.test(x.a.trim())?'?':'.'};}}
+};
+/* metin ya da nesne → {meta, data, counts, errs, n} veya {err} */
+function pkValidate(j){
+  if(typeof j==='string'){try{j=JSON.parse(j.trim());}catch(e){return{err:'Metin okunamadı: geçerli bir JSON değil. (Tırnak ve virgüllere bak.)'};}}
+  if(!j||typeof j!=='object'||Array.isArray(j))return{err:'Paket bir JSON nesnesi { … } olmalı.'};
+  if(j.srs||(j.data&&j.data.srs))return{err:'Bu bir ilerleme yedeği. Yedekleri Profil → "Yedeği yükle" ile aç.'};
+  if(j.kind!=='content-pack')return{err:'"kind": "content-pack" alanı yok. Örnek paketi indirip ona göre düzenle.'};
+  if(j.app&&j.app!==APP_ID)return{err:`Bu paket başka bir uygulamaya ait (${String(j.app).slice(0,30)}). Bu uygulama: ${APP_ID}`};
+  const id=String(j.id||'').toLowerCase().replace(/[^a-z0-9-]/g,'-').replace(/-+/g,'-').replace(/^-|-$/g,'').slice(0,40);
+  if(!id)return{err:'"id" eksik: kısa bir ad ver (ör. "kendi-kaliplarim").'};
+  if(!pkS(j.title||id,60))return{err:'"title" en fazla 60 karakter olmalı ve < > içermemeli.'};
+  const data={},counts={},errs=[];let n=0;
+  const unknown=Object.keys(j).filter(k=>!PK_SPEC[k]&&!['kind','app','id','title','schema','note','_aciklama'].includes(k));
+  if(unknown.length)errs.push(`Tanınmayan alanlar yok sayıldı: ${unknown.slice(0,5).join(', ')}`);
+  for(const [sec,spec] of Object.entries(PK_SPEC)){
+    if(j[sec]==null)continue;if(!Array.isArray(j[sec])){errs.push(`"${sec}" bir liste [ … ] olmalı`);continue;}
+    if(j[sec].length>spec.max)errs.push(`"${sec}": en fazla ${spec.max} öğe alınır, fazlası atlandı`);
+    const out=[];j[sec].slice(0,spec.max).forEach((x,i)=>{try{const o=spec.fn(x);if(o._w){o._w.forEach(w=>errs.push(`${sec}[${i}] ${w}`));delete o._w;}out.push(o);}catch(err){errs.push(`${sec}[${i}]: ${err}`);}});
+    if(out.length){data[sec]=out;counts[sec]=out.length;n+=out.length;}
+  }
+  return{meta:{id,title:String(j.title||id).trim()},data,counts,errs,n};
+}
+
+/* ---------- çalışma anında içeriğe ekle ---------- */
+const PK_APPLIED=new Set();
+function pkApply(id,d){
+  if(PK_APPLIED.has(id)||!d)return;PK_APPLIED.add(id);const u=(p,i)=>'u:'+id+':'+p+i;
+  if(CORE_LANG==='de'){
+    (d.chunks||[]).forEach((x,i)=>PHRASES.push(Object.assign({},x,{id:u('ck',i),pk:id})));
+    (d.fixes||[]).forEach((x,i)=>FIXES.push(Object.assign({},x,{id:u('fx',i),pk:id})));
+    (d.nouns||[]).forEach(x=>{if(LX[x.tag]&&!LX[x.tag].some(y=>y.n===x.n))LX[x.tag].push(Object.assign({},x,{pk:id}));});
+  }else{
+    (d.passages||[]).forEach((x,i)=>PASSAGES.push(Object.assign({},x,{id:u('p',i),pk:id})));
+    (d.daily||[]).forEach((x,i)=>DAILY.push(Object.assign({},x,{id:u('d',i),kind:'daily',pk:id})));
+    (d.para||[]).forEach((x,i)=>PARA.push(Object.assign({},x,{id:u('pa',i),pk:id})));
+    (d.reg||[]).forEach((x,i)=>REG.push(Object.assign({},x,{id:u('rg',i),pk:id})));
+    (d.coll||[]).forEach((x,i)=>COLL.push(Object.assign({},x,{id:u('cl',i),pk:id})));
+    (d.builds||[]).forEach((x,i)=>BUILDS.push(Object.assign({},x,{id:u('bs',i),pk:id})));
+  }
+}
+Object.entries(pkAll()).forEach(([id,p])=>{try{pkApply(id,p&&p.data);}catch(e){console.warn('paket',id,e);}});
+
+/* ---------- ekran ---------- */
+let PK_PENDING=null;
+const pkLbl=sec=>(PK_SPEC[sec]||{}).lbl||sec;
+const pkCountTxt=c=>Object.entries(c||{}).map(([k,v])=>`${v} ${pkLbl(k)}`).join(' · ')||'boş';
+function pkScreen(){
+  const all=pkAll();const ids=Object.keys(all);const size=(localStorage.getItem(PK_KEY)||'').length;
+  return `<button class="linkbtn" style="margin:0 0 6px;padding-left:0" onclick="PSUB='lab';render()">← Laboratuvar</button><div class="h1">📦 İçerik paketleri</div>
+  <p class="sub">Kendi ${CORE_LANG==='de'?'kalıp ifadelerini, hata cümlelerini ve isimlerini':'metinlerini, sorularını, paraphrase ve kelime öğelerini'} JSON paketi olarak ekle. Paketler ilerlemenden ayrı saklanır ama indirdiğin yedeğe dahil olur.</p>
+  <div class="card"><h3>Paket ekle</h3>
+  <textarea class="inp" id="pktxt" style="min-height:120px;font-size:12px;font-family:ui-monospace,monospace" placeholder='{"kind":"content-pack","id":"…","title":"…", …}'></textarea>
+  <input type="file" id="pkfile" accept=".json,application/json" style="display:none" onchange="pkFile(this.files[0])">
+  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><button class="btn" style="flex:1" onclick="pkCheck($('#pktxt').value)">Kontrol et ve ekle</button><button class="btn ghost" style="flex:1" onclick="$('#pkfile').click()">📂 Dosyadan</button></div>
+  <button class="linkbtn" onclick="pkTemplate()">📄 Örnek paketi indir (biçimi buradan öğren)</button></div>
+  <div class="card"><h3>Paketlerim (${ids.length})</h3>${ids.length?ids.map(id=>{const p=all[id];return `<div class="dg-row"><div class="m"><b>${esc(p.title||id)}</b><small>${esc(pkCountTxt(p.counts))} · ${new Date(p.added||0).toLocaleDateString('tr-TR')}</small></div><button class="btn sm ghost" onclick="pkDelAsk(${jsq(id)})">Sil</button></div>`;}).join(''):'<p class="muted" style="margin:0;font-weight:700">Henüz paket yok.</p>'}
+  ${ids.length?`<p class="muted" style="font-size:12px;font-weight:700;margin:6px 0 0">Kullanılan alan: ${(size/1024).toFixed(0)} KB / ${(PK_MAX/1024).toFixed(0)} KB</p>`:''}</div>`;
+}
+function pkFile(f){if(!f)return;if(f.size>PK_MAX){toast('❌ Dosya çok büyük');return;}const r=new FileReader();r.onload=()=>{const t=$('#pktxt');if(t)t.value=r.result;pkCheck(r.result);};r.readAsText(f);}
+function pkCheck(txt){
+  if(!String(txt||'').trim()){toast('Önce paket metnini yapıştır ya da dosya seç');return;}
+  if(String(txt).length>PK_MAX){modal(`<h3>Paket çok büyük</h3><p class="muted" style="font-weight:700">En fazla ${(PK_MAX/1e6).toFixed(1)} MB.</p><button class="btn" onclick="closeModal()">Tamam</button>`);return;}
+  const r=pkValidate(txt);
+  if(r.err){modal(`<h3>❌ Paket eklenemedi</h3><p style="font-weight:700">${esc(r.err)}</p><button class="btn" onclick="closeModal()">Tamam</button>`);return;}
+  const errs=r.errs.length?`<div class="pk-err"><b>${r.errs.length} uyarı / atlanan öğe</b>${r.errs.slice(0,8).map(e=>`<div>• ${esc(e)}</div>`).join('')}${r.errs.length>8?`<div>… ve ${r.errs.length-8} tane daha</div>`:''}</div>`:'';
+  if(!r.n){modal(`<h3>❌ Geçerli öğe yok</h3>${errs}<button class="btn" onclick="closeModal()">Tamam</button>`);return;}
+  PK_PENDING=r;const exists=!!pkAll()[r.meta.id];
+  modal(`<h3>📦 ${esc(r.meta.title)}</h3><p style="font-weight:700;margin:0 0 6px">${esc(pkCountTxt(r.counts))}</p>${errs}
+  ${exists?`<p class="muted" style="font-weight:700">"${esc(r.meta.id)}" kimlikli paket zaten var; yenisiyle değiştirilecek (uygulama yeniden yüklenir, ilerlemen korunur).</p>`:''}
+  <button class="btn" onclick="pkAdd()">${exists?'Paketi güncelle':'Ekle'} (${r.n} öğe)</button><button class="btn ghost" onclick="PK_PENDING=null;closeModal()">Vazgeç</button>`);
+}
+function pkAdd(){
+  const r=PK_PENDING;PK_PENDING=null;closeModal();if(!r)return;const all=pkAll();const exists=!!all[r.meta.id];
+  all[r.meta.id]={title:r.meta.title,added:Date.now(),counts:r.counts,data:r.data};
+  if(JSON.stringify(all).length>PK_MAX){modal(`<h3>Yer kalmadı</h3><p class="muted" style="font-weight:700">Paketlerin toplamı ${(PK_MAX/1e6).toFixed(1)} MB'ı geçemez. Önce eski bir paketi sil.</p><button class="btn" onclick="closeModal()">Tamam</button>`);return;}
+  if(!pkStore(all))return;
+  if(exists){saveNow();toast('✅ Paket güncellendi, yeniden yükleniyor…');setTimeout(()=>location.reload(),700);return;}
+  pkApply(r.meta.id,r.data);const t=$('#pktxt');if(t)t.value='';render();toast(`✅ ${r.n} öğe eklendi`);
+}
+function pkDelAsk(id){const p=pkAll()[id];if(!p)return;
+  modal(`<h3>Paketi sil?</h3><p class="muted" style="font-weight:700">"${esc(p.title||id)}" (${esc(pkCountTxt(p.counts))}) silinecek. Bu öğelerdeki ilerleme kaydı kalır ama öğeler artık gelmez. İndirdiğin yedeklerde paket durur.</p>
+  <button class="btn red" onclick="pkDel(${jsq(id)})">Sil</button><button class="btn ghost" onclick="closeModal()">Vazgeç</button>`);}
+function pkDel(id){const all=pkAll();delete all[id];pkStore(all);saveNow();closeModal();toast('Paket silindi, yeniden yükleniyor…');setTimeout(()=>location.reload(),700);}
+function pkTemplate(){
+  const base={kind:'content-pack',app:APP_ID,schema:1,id:'ornek-paket',title:'Örnek paketim',
+    _aciklama:'Alanların ayrıntısı: kaynak koddaki _src/CONTENT_SCHEMA.md. Kullanmadığın bölümleri silebilirsin. Metinlerde < ve > kullanma.'};
+  const t=CORE_LANG==='de'?Object.assign(base,{
+    chunks:[{k:'iş',s:'İş yerinde toplantının saatini soruyorsun.',de:'Wann beginnt das Meeting?',tr:'Toplantı ne zaman başlıyor?',n:'beginnen düzenli: es beginnt.'}],
+    fixes:[{cat:'case',bad:'Ich danke dich.',good:'Ich danke dir.',why:'danken Dativ ister: dir.'}],
+    nouns:[{n:'Teller',g:'m',tr:'tabak',tag:'thing'}]
+  }):Object.assign(base,{
+    passages:[{t:'Başlık',topic:'Konu',paras:['Birinci paragraf…','İkinci paragraf…'],qs:[
+      {type:'fact',p:0,hl:'vurgulanacak kısım (isteğe bağlı)',q:'According to paragraph 1, …?',o:['DOĞRU şık her zaman ilk','yanlış','yanlış','yanlış'],why:'Neden doğru (Türkçe).'},
+      {type:'ins',p:1,s:'Yerleştirilecek cümle.',marked:'[A] Cümle bir. [B] Cümle iki. [C] Cümle üç. [D]',a:'B',why:'…'},
+      {type:'sum',p:0,intro:'Metnin ana fikri.',o:['doğru 1','doğru 2','doğru 3','yanlış','yanlış','yanlış'],why:'İlk üçü doğru.'}]}],
+    daily:[{t:'Email: Library hours',topic:'E-posta',paras:['Dear students, …'],qs:[{type:'rhet',p:0,q:'What is the main purpose of the email?',o:['To announce new hours','…','…','…'],why:'…'}]}],
+    para:[{src:'Kaynak cümle.',models:['Örnek paraphrase.'],keys:['anlam parçası:eşanlam1,eşanlam2','ikinci parça:kök1,kök2'],keep:['terim'],d:['Yanlış paraphrase.|Neden yanlış.'],tip:'Strateji ipucu.'}],
+    reg:[{s:'The data [shows] a clear trend.',a:'indicates',d:['says','tells','talks'],why:'…'}],
+    coll:[{s:'They ___ a survey of 500 students.',a:'carried out',d:['made','did'],why:'carry out / conduct a survey'}],
+    builds:[{q:'Do you know when the exam starts?',a:'I think it starts at nine.',x:'does',why:'Dolaylı yapıda do/does yok.',cat:'order'}]
+  });
+  const b=new Blob([JSON.stringify(t,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);
+  a.download=(CORE_LANG==='de'?'emirsweg':'emirsway')+'-ornek-paket.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);toast('📄 Örnek paket indirildi');
+}
+(function(){const st=document.createElement('style');st.textContent=`
+.ac-tag{font-size:11px;font-weight:900;letter-spacing:.04em;text-transform:uppercase;color:var(--blue);margin-bottom:6px}
+.pk-err{background:var(--badbg);color:var(--badt);border-radius:12px;padding:8px 10px;font-size:12.5px;font-weight:700;margin:6px 0 10px;max-height:180px;overflow:auto}.pk-err div{margin-top:3px}`;document.head.appendChild(st);})();
+
+/* ---------- ekranlara bağla + yedeğe dahil et ---------- */
+{const _pHP=practiceHTML;practiceHTML=function(){
+  if(PSUB==='packs')return pkScreen();const h=_pHP();
+  if(PSUB==='lab'){const n=Object.keys(pkAll()).length;return h+`<div class="card"><h3>📦 Kendi içeriğin</h3><p style="margin:0 0 8px">${n?n+' paket yüklü.':'JSON paketiyle kendi içeriğini ekleyebilirsin.'}</p><button class="btn ghost" onclick="PSUB='packs';render()">İçerik paketleri</button></div>`;}
+  return h;
+};}
+{const _meP=meHTML;meHTML=function(){return _meP().replace('<button class="btn ghost" onclick="snapScreen()">',`<button class="btn ghost" onclick="TAB='practice';PSUB='packs';render()">📦 İçerik paketleri (${Object.keys(pkAll()).length})</button><button class="btn ghost" onclick="snapScreen()">`);};}
+{const _envP=envelope;envelope=function(){const e=_envP();const a=pkAll();if(Object.keys(a).length)e.packs=a;return e;};}
+/* yedek yüklenince: yedekteki paketlerden burada olmayanları yeniden doğrulayıp ekle (mevcutları silmez) */
+{const _ciaP=coreImportApply;coreImportApply=function(){
+  const p=CORE_PENDING;_ciaP();const src=p&&p.env&&p.env.packs;if(!src||typeof src!=='object')return;
+  const all=pkAll();let added=0;
+  for(const [id,pk] of Object.entries(src)){if(all[id]||!pk||typeof pk!=='object')continue;
+    const r=pkValidate(Object.assign({},pk.data||{},{kind:'content-pack',app:APP_ID,id,title:pk.title||id}));
+    if(r.err||!r.n)continue;all[r.meta.id]={title:r.meta.title,added:pk.added||Date.now(),counts:r.counts,data:r.data};pkApply(r.meta.id,r.data);added++;}
+  if(added&&pkStore(all))toast(`📦 Yedekten ${added} içerik paketi de geldi`,2800);
+};}
 
 /* ===================== Ünite yolu v2 (Duolingo tarzı) =====================
    Her ünite: Kelimeler 1..n → Bağlamda → Dilbilgisi → Cümleler → Dinleme → Hikâye
