@@ -1,5 +1,5 @@
-// Emirs Weg – offline önbellek (sürüm 10d60412)
-const VERSION='emirsweg-10d60412';
+// Emirs Weg – offline önbellek (sürüm e4d7a247)
+const VERSION='emirsweg-e4d7a247';
 const FILES=['./','./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png','./icon-maskable-512.png'];
 // index.html zorunlu; diğerleri (ikonlar, manifest) eksikse kurulum yine de tamamlansın
 self.addEventListener('install',e=>{e.waitUntil(caches.open(VERSION).then(c=>c.add('./index.html').then(()=>Promise.all(FILES.filter(f=>f!=='./index.html').map(f=>c.add(f).catch(()=>{}))))));self.skipWaiting();});
