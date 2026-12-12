@@ -280,6 +280,126 @@ input[type=range]{width:130px;accent-color:var(--blue)}
 .opt.tokopt{font-size:19px;padding:10px 13px;border-radius:12px}
 .errline .pp{font-size:22px;font-weight:800}
 .tfbox{background:var(--soft);border-radius:14px;padding:14px 16px;font-weight:800;font-size:18px;margin-bottom:22px;line-height:1.4}
+/* ================= Görsel yenileme (Aralık 2026): sakin, yumuşak, okunaklı =================
+   Aynı sınıflar; yalnız görünüm. Kartlar zeminden gölgeyle ayrılır, kenarlıklar incelir, yazı ağırlıkları dengelenir. */
+:root{--bg:#f4f6f8;--card:#fff;--soft:#f0f2f5;--line:#e3e7ec;--text:#26313a;--muted:#6b7884;
+ --sh1:0 1px 2px rgba(20,32,44,.06),0 1px 1px rgba(20,32,44,.04);--sh2:0 2px 6px rgba(20,32,44,.06),0 8px 24px rgba(20,32,44,.06);
+ --tint:rgba(28,176,246,.1);--r:18px}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e171c;--card:#16222a;--soft:#1b2932;--line:#26353f;--text:#e9f0f4;--muted:#93a4ae;
+ --sh1:0 1px 2px rgba(0,0,0,.35);--sh2:0 2px 10px rgba(0,0,0,.35);--tint:rgba(73,192,248,.14);--okbg:#183018;--badbg:#3a1d21}}
+:root[data-theme=dark]{--bg:#0e171c;--card:#16222a;--soft:#1b2932;--line:#26353f;--text:#e9f0f4;--muted:#93a4ae;
+ --sh1:0 1px 2px rgba(0,0,0,.35);--sh2:0 2px 10px rgba(0,0,0,.35);--tint:rgba(73,192,248,.14);--okbg:#183018;--badbg:#3a1d21}
+html,body{font-family:"Nunito","Segoe UI Variable Text","Segoe UI",Roboto,"Google Sans",system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;letter-spacing:.1px}
+/* üst ve alt çubuk: buzlu cam */
+.top{background:color-mix(in srgb,var(--bg) 82%,transparent);-webkit-backdrop-filter:saturate(1.6) blur(14px);backdrop-filter:saturate(1.6) blur(14px);border-bottom:1px solid var(--line)}
+.chip{font-weight:800;font-size:15px;border-radius:12px;padding:5px 8px}
+.chip:active{background:var(--soft)}
+.brand{font-weight:800;letter-spacing:.2px}
+.nav{background:color-mix(in srgb,var(--card) 86%,transparent);-webkit-backdrop-filter:saturate(1.6) blur(14px);backdrop-filter:saturate(1.6) blur(14px);border-top:1px solid var(--line)}
+.nav button{font-size:23px;padding:7px 0 9px;transition:color .15s}
+.nav button small{font-weight:800;letter-spacing:.1px;font-size:11px}
+.nav button.on::before{border:0;background:var(--tint);border-radius:14px;top:5px;bottom:5px;left:16%;right:16%}
+/* kartlar ve karolar */
+.card{border:1px solid var(--line);box-shadow:var(--sh1);border-radius:var(--r)}
+.card h3{font-weight:800;letter-spacing:-.1px}
+.card p{font-weight:500}
+.h1{font-weight:800;letter-spacing:-.3px}
+.sub{font-weight:600}
+.tile,.planrow{border:1px solid var(--line);box-shadow:var(--sh1);margin-bottom:0;transition:transform .12s,box-shadow .12s}
+.tile:active,.planrow:active{transform:scale(.98);box-shadow:none}
+.tile{border-radius:var(--r);gap:6px}
+.tile .ic{width:44px;height:44px;border-radius:14px;background:var(--soft);display:grid;place-items:center;font-size:24px;flex:none}
+.tile b{font-weight:800}
+.tile small{font-weight:600}
+.planrow{font-weight:700;border-radius:16px}
+.planrow .ic{width:42px;height:42px;border-radius:13px;background:var(--soft);display:grid;place-items:center;font-size:22px}
+.planrow small{font-weight:600}
+.sbox{background:var(--card);border:1px solid var(--line);box-shadow:var(--sh1)}
+.sbox b{font-weight:800}
+.sbox small{font-weight:700}
+.set{border-bottom:1px solid var(--line);font-weight:700}
+.row{border-bottom:1px solid var(--line)}
+.row .de{font-weight:700}
+/* düğmeler: dokunsal ama sakin */
+.btn{border-radius:15px;font-weight:800;letter-spacing:.2px;text-transform:none;font-size:16.5px;box-shadow:0 4px 0 var(--bs);padding:14px}
+.btn:active{transform:translateY(3px);box-shadow:0 1px 0 var(--bs)}
+.btn.ghost{background:var(--card);border:1px solid var(--line);box-shadow:var(--sh1);color:var(--blue)}
+.btn.ghost:active{transform:scale(.98);box-shadow:none}
+.btn.sm{font-size:14px;padding:9px 12px;border-radius:12px}
+.btn:disabled{box-shadow:none}
+.linkbtn{font-weight:800;letter-spacing:.2px;text-transform:none;font-size:14px}
+/* yol */
+.section h2{font-weight:800;letter-spacing:1.2px;font-size:12px}
+.section h1{font-weight:800;letter-spacing:-.3px}
+.section .bar2{height:8px}
+.unit{position:relative;overflow:hidden;border-radius:22px;border-bottom:0;box-shadow:0 6px 18px rgba(0,0,0,.12);padding:18px}
+.unit::before{content:"";position:absolute;inset:0;background:radial-gradient(120% 140% at 100% 0%,rgba(255,255,255,.22),transparent 55%),linear-gradient(180deg,rgba(255,255,255,.06),rgba(0,0,0,.08));pointer-events:none}
+.unit>*{position:relative}
+.unit h3{font-weight:800}
+.unit p{font-weight:600}
+.unit button{border:1px solid rgba(255,255,255,.5);background:rgba(255,255,255,.16);font-weight:800;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.node{background:radial-gradient(circle at 35% 28%,rgba(255,255,255,.28),transparent 45%),var(--c);box-shadow:0 6px 0 var(--sh),0 10px 18px rgba(0,0,0,.08)}
+.node.locked{background:var(--line);box-shadow:0 6px 0 #cdd4db;filter:grayscale(1)}
+:root[data-theme=dark] .node.locked{box-shadow:0 6px 0 #0a1115}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .node.locked{box-shadow:0 6px 0 #0a1115}}
+.node.gold{background:radial-gradient(circle at 35% 28%,rgba(255,255,255,.35),transparent 45%),var(--gold)}
+.start-tip{border:1px solid var(--line);box-shadow:var(--sh2);font-weight:800}
+.nodelabel{font-weight:700}
+/* ders ekranı */
+.lhead{gap:12px}
+.bar{height:14px;background:var(--soft);box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
+.qtitle{font-weight:800;letter-spacing:-.2px}
+.tag{font-weight:800}
+.bubble{border:1px solid var(--line);background:var(--card);box-shadow:var(--sh1);font-weight:700}
+.opt{border:1.5px solid var(--line);box-shadow:0 2px 0 var(--obs);font-weight:700;border-radius:15px}
+.opt .k{border:1.5px solid var(--line);border-radius:8px;font-weight:800}
+.opt.sel{background:var(--tint)}
+.tok{border:1.5px solid var(--line);box-shadow:0 2px 0 var(--line);font-weight:700}
+.tok.used{background:var(--soft)}
+textarea.inp,input.inp,.search{border:1.5px solid var(--line);font-weight:600;box-shadow:var(--sh1)}
+.inp:focus,.search:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--tint)}
+.lfoot{border-top:1px solid var(--line);background:var(--bg)}
+.lfoot .btn{font-size:16px}
+.lfoot div[style*="display:flex"] .btn{font-size:15px;padding:13px 8px}
+.fb h4{font-weight:800}
+.fb .ans{font-weight:700}
+.intro .w{font-weight:800;letter-spacing:-.4px}
+.intro .badge{font-weight:800;border-radius:999px;padding:5px 12px}
+.spk{border-radius:16px}
+.mic{box-shadow:0 6px 0 var(--red-d),0 10px 24px rgba(255,75,75,.25)}
+/* sonuç ve küçük öğeler */
+.result h1{font-weight:800}
+.stat{border-width:1.5px;box-shadow:var(--sh1)}
+.stat b{font-weight:800}
+.sheet{background:var(--card);border-radius:24px 24px 0 0;box-shadow:0 -10px 40px rgba(0,0,0,.18)}
+.modal{background:rgba(10,18,24,.45);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+.toast{border-radius:999px;box-shadow:0 8px 24px rgba(0,0,0,.2);font-weight:700;padding:11px 20px}
+.pill{border:1px solid var(--line);font-weight:800}
+.seg button{border:1.5px solid var(--line);font-weight:800}
+.seg button.on{background:var(--tint)}
+.week i{background:linear-gradient(180deg,var(--blue),var(--blue-d))}
+.week i.today{background:linear-gradient(180deg,var(--gold),var(--gold-d))}
+:root[data-theme=dark] .heat i.l1{background:#1f4a14}:root[data-theme=dark] .heat i.l2{background:#2f7414}:root[data-theme=dark] .heat i.l4{background:#8ee04f}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .heat i.l1{background:#1f4a14}:root:not([data-theme=light]) .heat i.l2{background:#2f7414}:root:not([data-theme=light]) .heat i.l4{background:#8ee04f}}
+.notes td,.notes th{border:1px solid var(--line)}
+/* hata uyarısı */
+.errbar{position:fixed;left:12px;right:12px;top:calc(10px + env(safe-area-inset-top));z-index:70;background:var(--card);color:var(--text);border:1px solid var(--line);border-left:4px solid var(--orange);border-radius:14px;padding:12px 14px;font-weight:700;font-size:14px;box-shadow:var(--sh2);animation:fade .2s;max-width:536px;margin:0 auto}
+/* TOEFL yazma işaretleri: karanlıkta da okunaklı */
+#app .wr-e{color:inherit;background:rgba(255,75,75,.16)}
+#app .wr-spell{background:rgba(255,200,0,.22)}#app .wr-punct,#app .wr-style{background:rgba(28,176,246,.15)}
+:root[data-theme=dark] #app .wr-e{background:rgba(255,107,107,.24)}:root[data-theme=dark] #app .wr-spell{background:rgba(255,200,0,.2)}:root[data-theme=dark] #app .wr-punct,:root[data-theme=dark] #app .wr-style{background:rgba(73,192,248,.22)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) #app .wr-e{background:rgba(255,107,107,.24)}:root:not([data-theme=light]) #app .wr-spell{background:rgba(255,200,0,.2)}:root:not([data-theme=light]) #app .wr-punct,:root:not([data-theme=light]) #app .wr-style{background:rgba(73,192,248,.22)}}
+#app .wr-band,#app .mk-c{border:1px solid var(--line);box-shadow:var(--sh1)}
+
+/* etiketler: büyük harf yerine yumuşak hap; Türkçe dil ayarı İngilizce kelimelerde "LİSTEN" gibi hata yapmasın */
+#app .ac-tag{text-transform:none;display:inline-block;width:fit-content;max-width:100%;font-size:12px;font-weight:800;letter-spacing:.2px;background:var(--tint);color:var(--blue);padding:3px 10px;border-radius:999px}
+#app .tag{text-transform:none;letter-spacing:.2px;font-size:13px}
+/* dinleme ve konuşma görevlerindeki ses düğmeleri */
+#app .lcr-play .sp,#app .iv-who .sp{background:var(--blue);color:#fff;border:0;border-radius:18px;box-shadow:0 4px 0 var(--blue-d);width:60px;height:60px;font-size:24px;display:inline-grid;place-items:center;transition:transform .06s}
+#app .lcr-play .sp.big{width:88px;height:80px;font-size:36px;border-radius:22px;box-shadow:0 5px 0 var(--blue-d)}
+#app .lcr-play .sp:active,#app .iv-who .sp:active{transform:translateY(3px);box-shadow:0 1px 0 var(--blue-d)}
+#app .lcr-play{align-items:flex-end}
+#app .iv-who .sp{width:46px;height:46px;font-size:20px;border-radius:14px}
 </style>
 </head>
 <body>
@@ -287,6 +407,15 @@ input[type=range]{width:130px;accent-color:var(--blue)}
 <script>
 /* ---- js/00_pre.js ---- */
 "use strict";
+/* Hata kaydı: telefonda bir şey bozulursa görünür olsun. Son 15 hata saklanır; Profil → Hata kaydı. İlk hatada ekranda kısa bir uyarı. */
+const ERR_KEY='emirapp.errs'+location.pathname;
+function errLog(m,x){
+  try{const l=JSON.parse(localStorage.getItem(ERR_KEY)||'[]');l.push({t:Date.now(),m:String(m).slice(0,300),x:String(x||'').slice(0,800)});while(l.length>15)l.shift();localStorage.setItem(ERR_KEY,JSON.stringify(l));}catch(e){}
+  if(window.__errShown)return;window.__errShown=1;
+  setTimeout(()=>{if(!document.body)return;const d=document.createElement('div');d.className='errbar';d.textContent='⚠️ Bir hata oluştu. Ayrıntısı Profil → Hata kaydı bölümünde; oradan kopyalayıp gönderebilirsin.';d.onclick=()=>d.remove();document.body.appendChild(d);setTimeout(()=>d.remove(),8000);},400);
+}
+addEventListener('error',e=>{if(!e.message||/ResizeObserver|Script error/.test(e.message))return;errLog(e.message,(e.filename||'').split('/').pop()+':'+e.lineno+':'+e.colno+(e.error&&e.error.stack?'\n'+e.error.stack:''));});
+addEventListener('unhandledrejection',e=>{const r=e.reason;if(r&&r.name==='AbortError')return;errLog('Promise: '+(r&&r.message||r),r&&r.stack);});
 /* Veri dosyalarından önce yüklenir: içerik kayıt fonksiyonları */
 const UNITS=[];function U(o){UNITS.push(o);}
 let VERBS_SRC='';function VERBS_DATA(s){VERBS_SRC=s;}
@@ -5640,23 +5769,47 @@ function coreKnown(){
 }
 
 /* ---------------------------------------------------------------- 3. Güvenli yedek, otomatik kopya, göç */
-const SNAP_KEY=KEY+'.snaps',SNAP_MAX=4,SNAP_BYTES=1.5e6;
+/* Otomatik kopyalar IndexedDB'de durur: iki uygulama aynı adreste olduğu için ~5 MB'lık localStorage'ı paylaşıyor;
+   ana kayıt orada kalır, büyük kopyalar ayrı ve geniş alana gider. Liste bellekte tutulur (eşzamanlı API korunur).
+   IndexedDB yoksa eski yöntem (localStorage) kullanılır. Eski localStorage kopyaları açılışta taşınır. */
+const SNAP_KEY=KEY+'.snaps',SNAP_MAX=5,SNAP_BYTES=1.5e6;
 const hasProgress=st=>!!st&&((st.xp||0)>0||Object.keys(st.srs||{}).length>0);
-function snapList(){try{const l=JSON.parse(localStorage.getItem(SNAP_KEY));return Array.isArray(l)?l:[];}catch(e){return[];}}
-/* saveNow yer bulamazsa çağırır: en eski otomatik kopyayı siler; silecek bir şey kalmadıysa false */
+let SNAPS=[],SNAP_IDB=null;
+try{const l=JSON.parse(localStorage.getItem(SNAP_KEY));if(Array.isArray(l))SNAPS=l;}catch(e){}
+const snapIdb=(mode,fn)=>new Promise((ok,no)=>{
+  if(!SNAP_IDB)return no(new Error('no idb'));
+  const tx=SNAP_IDB.transaction('snaps',mode);const r=fn(tx.objectStore('snaps'));tx.oncomplete=()=>ok(r&&r.result);tx.onerror=tx.onabort=()=>no(tx.error);
+});
+function snapPersist(){
+  if(SNAP_IDB){snapIdb('readwrite',os=>os.put(SNAPS,KEY)).catch(e=>console.warn('kopya kaydı',e));return;}
+  /* yedek yol: localStorage, boyut sınırıyla */
+  try{let l=SNAPS.slice(0,4),js=JSON.stringify(l);while(js.length>SNAP_BYTES&&l.length>1){l.pop();js=JSON.stringify(l);}localStorage.setItem(SNAP_KEY,js);}catch(e){console.warn('snapshot',e);}
+}
+const SNAP_READY=new Promise(done=>{
+  try{
+    if(typeof indexedDB==='undefined')return done(false);
+    const rq=indexedDB.open('emirapp-'+KEY,1);
+    rq.onupgradeneeded=()=>rq.result.createObjectStore('snaps');
+    rq.onerror=rq.onblocked=()=>done(false);
+    rq.onsuccess=()=>{SNAP_IDB=rq.result;
+      snapIdb('readonly',os=>os.get(KEY)).then(saved=>{
+        const seen=new Set(),all=SNAPS.concat(Array.isArray(saved)?saved:[]).filter(x=>x&&x.t&&!seen.has(x.t)&&seen.add(x.t)).sort((a,b)=>b.t-a.t).slice(0,SNAP_MAX);
+        SNAPS=all;snapPersist();try{localStorage.removeItem(SNAP_KEY);}catch(e){}done(true);
+      }).catch(()=>{SNAP_IDB=null;done(false);});};
+  }catch(e){done(false);}
+});
+function snapList(){return SNAPS;}
+/* saveNow yer bulamazsa çağırır: localStorage'da eski kopya kaldıysa onu siler; silecek bir şey yoksa false */
 function storeRescue(){
-  const l=snapList();if(!l.length)return false;l.pop();
-  try{if(l.length)localStorage.setItem(SNAP_KEY,JSON.stringify(l));else localStorage.removeItem(SNAP_KEY);}catch(e){try{localStorage.removeItem(SNAP_KEY);}catch(e2){}}
-  return true;
+  if(localStorage.getItem(SNAP_KEY)==null)return false;
+  try{localStorage.removeItem(SNAP_KEY);}catch(e){}return true;
 }
 function snapTake(label,raw){
   try{
     if(raw==null){saveNow();raw=localStorage.getItem(KEY);}if(!raw)return false;
     let st;try{st=JSON.parse(raw);}catch(e){return false;}if(!hasProgress(st))return false;
-    const list=snapList();list.unshift({t:Date.now(),label,xp:st.xp||0,items:Object.keys(st.srs||{}).length,data:raw});
-    while(list.length>SNAP_MAX)list.pop();let js=JSON.stringify(list);
-    while(js.length>SNAP_BYTES&&list.length>1){list.pop();js=JSON.stringify(list);}
-    localStorage.setItem(SNAP_KEY,js);return true;
+    SNAPS=[{t:Date.now(),label,xp:st.xp||0,items:Object.keys(st.srs||{}).length,data:raw}].concat(SNAPS.filter(x=>x.t!==Date.now())).slice(0,SNAP_MAX);
+    snapPersist();return true;
   }catch(e){console.warn('snapshot',e);return false;}
 }
 function coreMigrate(st){
@@ -5676,7 +5829,8 @@ function coreMigrate(st){
     if(hasProgress(S))snapTake('Güncelleme öncesi',localStorage.getItem(KEY));
     coreMigrate(S);save();
   }
-  const l=snapList();if(hasProgress(S)&&(!l.length||Date.now()-l[0].t>20*3600e3))snapTake('Günlük otomatik');
+  /* günlük kopya: kayıtlı kopyalar yüklendikten sonra karar ver (yoksa her açılışta yeni kopya alınırdı) */
+  SNAP_READY.then(()=>{const l=snapList();if(hasProgress(S)&&(!l.length||Date.now()-l[0].t>20*3600e3))snapTake('Günlük otomatik');});
 })();
 
 function envelope(){return{app:APP_ID,schema:CORE_SCHEMA,exportedAt:new Date().toISOString(),summary:{xp:S.xp,items:Object.keys(S.srs).length},data:S};}
@@ -5764,6 +5918,20 @@ function bkDue(){if(!hasProgress(S)||(S.xp||0)<30)return null;const lb=S.lastBac
   return `<div class="card bk-remind"><h3>💾 Yedek zamanı</h3><p style="margin:4px 0 10px">${d<0?'Hiç yedek almadın.':'Son yedeğin '+d+' gün önce.'} İlerlemen yalnız bu tarayıcıda duruyor; tarayıcı verisi silinirse gider.</p>
   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn blue" style="flex:1" onclick="${canShareFile()?'shareData()':'exportData();render()'}">${canShareFile()?'📤 Paylaş':'💾 İndir'}</button><button class="btn ghost" style="flex:1" onclick="bkSnooze()">Sonra</button></div></div>`+h;
 };}
+
+/* ---------------------------------------------------------------- Hata kaydı ekranı (Profil) */
+const errList=()=>{try{return JSON.parse(localStorage.getItem(ERR_KEY)||'[]');}catch(e){return[];}};
+function errText(){const v=(document.querySelector('meta[name=apple-mobile-web-app-title]')||{}).content||'';
+  return v+' · '+navigator.userAgent+'\n\n'+errList().map(e=>new Date(e.t).toLocaleString('tr-TR')+'\n'+e.m+'\n'+e.x).join('\n\n');}
+function errScreen(){const l=errList().slice().reverse();
+  modal(`<h2 style="margin-top:0">🐞 Hata kaydı</h2><p class="muted" style="font-weight:600">Uygulamada oluşan son hatalar. “Kopyala” ile ayrıntıyı alıp bana gönderebilirsin; kişisel bilgi içermez.</p>
+  ${l.map(e=>`<div class="dg-row"><div class="m"><b style="overflow-wrap:anywhere">${esc(e.m)}</b><small>${new Date(e.t).toLocaleString('tr-TR')}</small></div></div>`).join('')||'<p class="muted">Kayıtlı hata yok 👍</p>'}
+  <br><button class="btn blue" onclick="errCopy()">📋 Kopyala</button><button class="btn ghost" onclick="try{localStorage.removeItem(ERR_KEY)}catch(e){};closeModal();render();toast('Hata kaydı temizlendi')">Temizle</button><button class="btn ghost" onclick="closeModal()">Kapat</button>`);}
+function errCopy(){const t=errText();
+  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t).then(()=>toast('Kopyalandı'),()=>prompt('Kopyala:',t));
+  else prompt('Kopyala:',t);}
+{const _meHTMLE=meHTML;meHTML=function(){const h=_meHTMLE();const n=errList().length;if(!n)return h;
+  return h.replace('<button class="btn ghost" onclick="snapScreen()">',`<button class="btn ghost" onclick="errScreen()">🐞 Hata kaydı (${n})</button><button class="btn ghost" onclick="snapScreen()">`);};}
 
 /* ===================== MODÜL 2 (de): Cümle atölyesi =====================
    Kurallardan doğru Almanca cümle üretir; kullanıcı fiili çekip artikeli doğru hâle sokarak
