@@ -125,7 +125,9 @@ html{-webkit-text-size-adjust:100%}
 .opt.bad{--obs:var(--red);border-color:var(--red);background:var(--badbg);color:var(--badt)}
 .art3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 .art3 .opt{justify-content:center;font-size:22px;padding:20px 6px}
-.grid2o{display:grid;grid-template-columns:1fr 1fr;gap:11px}
+.grid2o{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:11px}
+.grid2o .opt>span:not(.k){min-width:0;overflow-wrap:anywhere}
+@media(max-width:380px){.grid2o .opt{font-size:16px;padding:12px 8px;gap:6px}.grid2o .opt .k{display:none}}
 .grid2o .opt{justify-content:center;text-align:center}
 .bignoun{text-align:center;font-size:34px;font-weight:900;margin:22px 0 6px;line-height:1.2}
 .bigtr{text-align:center;color:var(--muted);font-weight:700;font-size:18px;margin-bottom:28px}
@@ -3320,6 +3322,9 @@ function grade(id,ok,type){
 function logMistake(id,type,given){S.log.unshift({id,type,g:String(given==null?'':given).slice(0,90),t:Date.now()});if(S.log.length>300)S.log.length=300;}
 const dueIds=()=>DUE_CACHE||(DUE_CACHE=_dueIds());
 const _dueIds=()=>Object.keys(S.srs).filter(id=>ITEM[id]&&S.srs[id].due<=Date.now()).sort((a,b)=>S.srs[a].b-S.srs[b].b||S.srs[a].due-S.srs[b].due);
+/* kelime kartları + laboratuvarda zamanı gelenler (packs.js labDueN) */
+/* engine ilk ekranı, laboratuvar dosyaları yüklenmeden çizer: o anda LAB_DUE henüz yok → yalnız kelime kartları */
+const dueTotal=()=>{let n=0;try{n=labDueN();}catch(e){}return dueIds().length+n;};
 const seenIds=()=>Object.keys(S.srs).filter(id=>ITEM[id]);
 const isDone=key=>(S.done[key]||0)>0;
 function isAvail(n){if(S.settings.unlockAll||n.i===0)return true;const p=NODES[n.i-1];if(isDone(p.key))return true;
@@ -4148,7 +4153,7 @@ const ri=(a,b)=>a+Math.floor(Math.random()*(b-a+1));
 function seenOr(kind,fallbackUnits=2){const s=seenIds().map(id=>ITEM[id]).filter(x=>!kind||x.kind===kind);return s.length>=6?s:UITEMS.slice(0,fallbackUnits).flat().filter(x=>!kind||x.kind===kind);}
 function practice(mode){
   RET_TAB='practice';let q=[],title='Pratik tamam!';const seen=seenIds().map(id=>ITEM[id]);
-  if(mode==='due'){q=variedSession(dueIds().slice(0,15).map(id=>ITEM[id]),{grammar:true});title='Tekrar tamam!';}
+  if(mode==='due'){const w=dueIds().slice(0,15);q=variedSession(w.map(id=>ITEM[id]),{grammar:true});if(typeof labDueEx==='function')labDueEx(Math.max(4,15-w.length)).forEach(e=>q.splice(Math.min(q.length,1+Math.floor(Math.random()*q.length)),0,e));title='Tekrar tamam!';}
   else if(mode==='weak'){q=seen.filter(x=>S.srs[x.id].w>0||S.srs[x.id].b<=1).sort((a,b)=>(S.srs[b.id].w-S.srs[b.id].b)-(S.srs[a.id].w-S.srs[a.id].b)).slice(0,12);q=variedSession(q,{grammar:true});title='Zayıf noktalar güçlendi!';}
   else if(mode==='listen'){q=pick(seenOr().filter(x=>x.kind!=='d'),14).map(x=>mkEx(x,x.kind==='w'?rnd(['listen','listenMeaning','dictation']):rnd(['buildListen','listenFill','listenMeaning','dictation','speakListen'].filter(t=>t!=='speakListen'||speakOK()))));title='Kulakların açıldı!';}
   else if(mode==='speak'){if(!speakOK()){toast(S.settings.speak?'Bu cihazda mikrofon kullanılamıyor':'Konuşma alıştırmaları ayarlardan kapalı');return;}q=pick(seenOr('s'),7).map(x=>mkEx(x,Math.random()<.35?'speakListen':'speak')).concat(pick(seenOr('w'),4).map(x=>mkEx(x,'speak')));q=shuffle(q);title='Konuşma turu bitti!';}
@@ -4337,14 +4342,14 @@ function mistakesScreen(){
 let TAB='home',PSUB='',LSUB='dict',DICT={q:'',u:-1,known:false};
 const OFFS=[0,46,70,46,0,-46,-70,-46];
 function topBar(){
-  const st=streak(),tx=todayXP(),g=S.settings.goal,due=dueIds().length;
+  const st=streak(),tx=todayXP(),g=S.settings.goal,due=dueTotal();
   return `<div class="top"><div class="chip brand">🇩🇪 Emirs Weg</div>
   <button class="chip" style="color:${tx>0?'var(--orange)':'var(--muted)'}" onclick="streakModal()">🔥 ${st}</button>
   <button class="chip" style="color:${tx>=g?'var(--gold-d)':'var(--blue)'}" onclick="go('me')">⚡ ${tx}/${g}</button>
   <button class="chip" style="color:${due?'var(--red)':'var(--muted)'}" onclick="${due?"practice('due')":"toast('Tekrar bekleyen yok 👍')"}">🔁 ${due}</button></div>`;
 }
 function navBar(){
-  const due=dueIds().length;
+  const due=dueTotal();
   const b=(t,ic,lab,dot)=>`<button class="${TAB===t?'on':''}" onclick="go('${t}')"><span>${ic}</span><small>${lab}</small>${dot?`<span class="dot">${dot}</span>`:''}</button>`;
   return `<div class="nav"><div class="in">${b('home','🗺️','Öğren')}${b('practice','🏋️','Pratik',due>0?(due>99?'99+':due):'')}${b('lib','📚','Kütüphane')}${b('me','👤','Profil')}</div></div>`;
 }
@@ -4365,7 +4370,7 @@ function streakModal(){
 
 /* ---------- Öğren (yol haritası) ---------- */
 function planHTML(){
-  const due=dueIds().length,cur=currentNode(),tx=todayXP(),g=S.settings.goal;
+  const due=dueTotal(),cur=currentNode(),tx=todayXP(),g=S.settings.goal;
   const row=(ic,t,s,on,done)=>`<button class="planrow ${done?'done':''}" onclick="${on}"><span class="ic">${ic}</span><div><div>${t}</div><small>${s}</small></div><span class="go">${done?'✓':'›'}</span></button>`;
   return `<div class="card"><h3>Bugünün planı</h3><div class="plan">
   ${row('🔁','Tekrar',due?`${due} öğe seni bekliyor`:'Bugünlük tekrar yok',due?"practice('due')":"toast('Tekrar bekleyen yok 👍')",!due)}
@@ -4419,7 +4424,7 @@ function skipStart(sec){RET_TAB='home';const its=UITEMS.slice(sec*6,sec*6+6).fla
 /* ---------- Pratik ---------- */
 function practiceHTML(){
   if(PSUB==='verbs')return verbTrainerScreen();if(PSUB==='nums')return numStudioScreen();if(PSUB==='exam')return examScreen();if(PSUB==='mist')return mistakesScreen();
-  const due=dueIds().length,seen=seenIds().length,weak=seenIds().filter(id=>S.srs[id].w>0||S.srs[id].b<=1).length;
+  const due=dueTotal(),seen=seenIds().length,weak=seenIds().filter(id=>S.srs[id].w>0||S.srs[id].b<=1).length;
   const t=(ic,title,sub,on,badge,dis)=>`<button class="tile" ${dis?'disabled':''} onclick="${on}"><span class="ic">${ic}</span><b>${title}</b><small>${sub}</small>${badge?`<span class="badge">${badge}</span>`:''}</button>`;
   return `<div class="h1">Pratik</div><p class="sub">${seen} öğe öğrenildi · aralıklı tekrar sistemi zamanı gelenleri hatırlatır.</p>
   <button class="btn ${due?'':'ghost'}" ${due?'':'disabled'} onclick="practice('due')">🔁 Günlük tekrar${due?` (${due})`:': bugünlük bitti'}</button><br>
@@ -5736,6 +5741,30 @@ const _askResetC=askReset;askReset=function(){snapTake('Sıfırlama öncesi');_a
     .replace('<button class="linkbtn" style="color:var(--red)" onclick="askReset()">',`<button class="btn ghost" onclick="snapScreen()">🛟 Otomatik kopyalar (${snapList().length})</button><button class="linkbtn" style="color:var(--red)" onclick="askReset()">`);
 };}
 
+/* ===================== Yedeği telefondan paylaşma ve hatırlatma =====================
+   Telefonda paylaşım menüsü (Drive, WhatsApp, e-posta…) dosyayı doğrudan alır; desteklenmezse indirir.
+   7 günden uzun süredir yedek yoksa ana sayfada hatırlatma kartı çıkar; "Sonra" 3 gün erteler. */
+const BK_NAME=()=>(CORE_LANG==='de'?'emirsweg':'emirsway')+'-yedek-'+dk()+'.json';
+function canShareFile(){try{return !!(navigator.canShare&&navigator.canShare({files:[new File(['{}'],'x.json',{type:'application/json'})]}));}catch(e){return false;}}
+function shareData(){
+  if(!canShareFile()){exportData();return;}
+  const file=new File([JSON.stringify(envelope())],BK_NAME(),{type:'application/json'});
+  navigator.share({files:[file],title:'İlerleme yedeği'}).then(()=>{S.lastBackup=Date.now();saveNow();toast('📤 Yedek paylaşıldı');render();},
+    err=>{if(!err||err.name!=='AbortError')exportData();});
+}
+function bkSnooze(){S.settings.bkSnooze=Date.now()+3*DAY;save();render();}
+function bkDue(){if(!hasProgress(S)||(S.xp||0)<30)return null;const lb=S.lastBackup;const d=lb?Math.floor((Date.now()-lb)/DAY):null;
+  if(d!==null&&d<7)return null;if((S.settings.bkSnooze||0)>Date.now())return null;return d===null?-1:d;}
+{const _meHTMLB=meHTML;meHTML=function(){
+  const h=_meHTMLB();if(!canShareFile())return h;
+  return h.replace('<button class="btn blue" onclick="exportData()">','<button class="btn blue" onclick="shareData()">📤 Yedeği paylaş (Drive, WhatsApp, e-posta…)</button><button class="btn blue" onclick="exportData()">');
+};}
+{const _homeHTMLB=homeHTML;homeHTML=function(){
+  const h=_homeHTMLB();const d=bkDue();if(d===null)return h;
+  return `<div class="card bk-remind"><h3>💾 Yedek zamanı</h3><p style="margin:4px 0 10px">${d<0?'Hiç yedek almadın.':'Son yedeğin '+d+' gün önce.'} İlerlemen yalnız bu tarayıcıda duruyor; tarayıcı verisi silinirse gider.</p>
+  <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn blue" style="flex:1" onclick="${canShareFile()?'shareData()':'exportData();render()'}">${canShareFile()?'📤 Paylaş':'💾 İndir'}</button><button class="btn ghost" style="flex:1" onclick="bkSnooze()">Sonra</button></div></div>`+h;
+};}
+
 /* ===================== MODÜL 2 (de): Cümle atölyesi =====================
    Kurallardan doğru Almanca cümle üretir; kullanıcı fiili çekip artikeli doğru hâle sokarak
    kelimeleri sıraya dizer. Her yanlışta tek satırlık "neden" açıklaması verir ve hatayı
@@ -5755,20 +5784,28 @@ const LX_SRC={
 const LX={};Object.entries(LX_SRC).forEach(([k,s])=>{LX[k]=s.split('|').map(x=>{const m=x.match(/^(\S+) ([mfn]) (.+)$/);return{n:m[1],g:m[2],tr:m[3],tag:k};});});
 /* fiil çerçeveleri: k = istediği yapı */
 const FRAMES=[
-  {v:'kaufen',k:'akk',o:['thing','food']},{v:'brauchen',k:'akk',o:['thing']},{v:'suchen',k:'akk',o:['thing','person']},
-  {v:'haben',k:'akk',o:['thing']},{v:'nehmen',k:'akk',o:['food','drink']},{v:'essen',k:'akk',o:['food']},
+  {v:'kaufen',k:'akk',o:['thing','food'],not:['Stuhl','Tisch']},{v:'brauchen',k:'akk',o:['thing']},{v:'suchen',k:'akk',o:['thing','family'],not:['Tisch','Stuhl','Auto','Computer','Lampe']},
+  {v:'haben',k:'akk',o:['thing'],kind:'ein',noTime:true,noPerf:true},{v:'nehmen',k:'akk',o:['food','drink']},{v:'essen',k:'akk',o:['food']},
   {v:'trinken',k:'akk',o:['drink']},{v:'bestellen',k:'akk',o:['food','drink']},{v:'lesen',k:'akk',o:['read']},
-  {v:'sehen',k:'akk',o:['person','thing']},{v:'besuchen',k:'akk',o:['family','person']},{v:'anrufen',k:'akk',o:['family']},
-  {v:'mitnehmen',k:'akk',o:['thing']},
+  {v:'sehen',k:'akk',o:['person','family','thing'],not:['Schlüssel','Ticket','Karte']},{v:'besuchen',k:'akk',o:['family']},{v:'anrufen',k:'akk',o:['family']},
+  {v:'mitnehmen',k:'akk',o:['thing'],not:['Tisch','Stuhl','Lampe','Computer','Auto']},
   {v:'helfen',k:'dat',o:['family','person']},{v:'antworten',k:'dat',o:['person','family']},
-  {v:'geben',k:'dat+akk',o:['thing','food']},{v:'schenken',k:'dat+akk',o:['thing']},{v:'zeigen',k:'dat+akk',o:['thing']},
+  {v:'geben',k:'dat+akk',o:['thing','food'],not:['Tisch','Stuhl','Lampe','Computer','Auto','Suppe','Salat','Pizza']},
+  {v:'schenken',k:'dat+akk',o:['thing'],not:['Tisch','Stuhl','Schlüssel','Computer','Auto','Karte']},
+  {v:'zeigen',k:'dat+akk',o:['thing','read'],not:['Tisch','Stuhl','Schlüssel','Pullover','Lampe','Mantel']},
   {v:'fahren',k:'mit',o:['transport']},{v:'gehen',k:'wohin',o:['place']},{v:'sein',k:'wo',o:['place']},
   {v:'einkaufen',k:'wo',o:['shop']},{v:'aufstehen',k:'time',time:['um sieben Uhr','um sechs Uhr','um halb acht','früh']},
-  {v:'fernsehen',k:'time',time:['heute','am Abend','oft','jetzt']}
+  {v:'fernsehen',k:'time',time:['heute','am Abend','oft','jetzt','am Wochenende']}
 ].filter(f=>VERBS[f.v]);
 const SUBJ=[['ich',0,'ben'],['du',1,'sen'],['er',2,'o (erkek)'],['sie',2,'o (kadın)'],['wir',3,'biz'],['ihr',4,'siz'],['Sie',5,'siz (resmî)'],
   ['mein Bruder',2,'erkek kardeşim'],['meine Mutter',2,'annem'],['das Kind',2,'çocuk']];
 const TIMES=['heute','morgen','jetzt','am Montag','am Abend','am Wochenende'];
+/* Perfekt'le gelecek/şimdi zaman zarfı olmaz ("morgen … gekauft" yanlış) */
+const TIMES_PERF=['gestern','heute','am Montag','am Wochenende','gestern Abend','letzte Woche'];
+const timeFits=(t,mode)=>mode!=='perf'||!/^(morgen|jetzt|oft)$/.test(t);
+/* aile üyesi için özneye uyan iyelik: er → sein, sie → ihr …; ihr (siz) → belirli artikel */
+const POSS={ich:'mein',du:'dein',er:'sein',sie:'ihr',wir:'unser',ihr:'def',Sie:'Ihr','mein Bruder':'sein','meine Mutter':'ihr','das Kind':'sein'};
+const MASS=new Set(['Milch']);/* "eine Milch" doğal değil */
 const MODALS=['müssen','können','wollen'].filter(m=>VERBS[m]);
 const MODAL_TR={müssen:'zorunda olmak',können:'-ebilmek',wollen:'istemek'};
 const DEF3={m:['der','den','dem'],f:['die','die','der'],n:['das','das','dem']};
@@ -5782,27 +5819,28 @@ const ENDINGS='Kural: ich -e · du -st · er/sie/es -t · wir -en · ihr -t · s
 /* ---------- cümle üretici ---------- */
 function npTok(np,role,field){/* isim öbeği → token listesi */
   return [{w:det(np.kind,np.g,np.c),r:'D',f:field,np,role},{w:np.n,r:'N',f:field,np,role}];}
-function mkNP(tag,c,gov,subjP){
-  const x=rnd(LX[tag]);let kind;
-  if(tag==='family')kind=subjP===1?'dein':subjP===3?'unser':'mein';
-  else if(tag==='place'||tag==='shop'||tag==='transport')kind='def';
-  else kind=Math.random()<0.5?'def':'ein';
+function mkNP(tag,c,gov,sj,fr){
+  const not=fr&&fr.not||[];const pool=LX[tag].filter(x=>!not.includes(x.n));const x=rnd(pool.length?pool:LX[tag]);let kind;
+  if(tag==='family')kind=POSS[sj&&sj[0]]||'mein';
+  else if(tag==='place'||tag==='shop'||tag==='transport'||tag==='person'||MASS.has(x.n))kind='def';
+  else kind=fr&&fr.kind||(Math.random()<0.5?'def':'ein');
   return Object.assign({},x,{kind,c,gov});
 }
 /* o: {fr, subj, mode:pres|modal|perf, modal, neg, q, timeFront, time} */
 function genSentence(o={}){
-  const fr=o.fr||rnd(FRAMES),V=VERBS[fr.v];
+  const fr=o.fr||rnd(FRAMES.filter(f=>o.mode!=='perf'||!f.noPerf)),V=VERBS[fr.v];
   const sj=o.subj||rnd(o.q?SUBJ.filter(s=>s[0]!=='ich'&&s[0]!=='wir'):SUBJ);const p=sj[1];
-  let mode=o.mode||'pres';if(mode==='modal'&&!MODALS.length)mode='pres';
+  let mode=o.mode||'pres';if(mode==='modal'&&!MODALS.length)mode='pres';if(mode==='perf'&&fr.noPerf)mode='pres';
   const modal=mode==='modal'?(o.modal||rnd(MODALS)):null;
   const subjToks=sj[0].split(' ').map(w=>({w,r:'S'}));
   const nps=[];let pp=null;const mid=[];
-  if(fr.k==='akk'){nps.push(mkNP(rnd(fr.o),1,{t:'verb',v:fr.v},p));}
-  else if(fr.k==='dat'){nps.push(mkNP(rnd(fr.o),2,{t:'verb',v:fr.v},p));}
-  else if(fr.k==='dat+akk'){nps.push(mkNP(rnd(['family','person']),2,{t:'dat2',v:fr.v},p));nps.push(mkNP(rnd(fr.o),1,{t:'dat2',v:fr.v},p));}
-  else if(fr.k==='mit'){pp={prep:'mit',np:mkNP('transport',2,{t:'mit'},p)};}
-  else if(fr.k==='wo'||fr.k==='wohin'){pp={prep:'in',np:mkNP(rnd(fr.o),fr.k==='wo'?2:1,{t:fr.k},p)};}
-  const time=fr.k==='time'?(o.time||rnd(fr.time)):(o.time!==undefined?o.time:(Math.random()<0.35?rnd(TIMES):null));
+  if(fr.k==='akk'){nps.push(mkNP(rnd(fr.o),1,{t:'verb',v:fr.v},sj,fr));}
+  else if(fr.k==='dat'){nps.push(mkNP(rnd(fr.o),2,{t:'verb',v:fr.v},sj,fr));}
+  else if(fr.k==='dat+akk'){nps.push(mkNP('family',2,{t:'dat2',v:fr.v},sj,fr));nps.push(mkNP(rnd(fr.o),1,{t:'dat2',v:fr.v},sj,fr));}
+  else if(fr.k==='mit'){pp={prep:'mit',np:mkNP('transport',2,{t:'mit'},sj,fr)};}
+  else if(fr.k==='wo'||fr.k==='wohin'){pp={prep:'in',np:mkNP(rnd(fr.o),fr.k==='wo'?2:1,{t:fr.k},sj,fr)};}
+  let time=fr.k==='time'?(o.time||rnd(fr.time.filter(t=>timeFits(t,mode)))):(o.time!==undefined?o.time:(!fr.noTime&&Math.random()<0.35?rnd(mode==='perf'?TIMES_PERF:TIMES):null));
+  if(time&&!timeFits(time,mode))time=rnd(fr.k==='time'?fr.time.filter(t=>timeFits(t,mode)):TIMES_PERF);
   /* olumsuzluk: belirsiz nesne → kein, diğerleri → nicht */
   let neg=!!o.neg&&fr.k!=='time';let kein=false;
   if(neg){const ind=nps.find(n=>n.kind==='ein'&&n.c===1);if(ind){ind.kind='kein';kein=true;}}
@@ -5941,9 +5979,9 @@ const TRANS=[
   {k:'neg',t:'Olumsuz yap',o:{neg:true}},{k:'modal',t:'"%M" ile kur',o:{mode:'modal'}},{k:'perf',t:'Perfekt\'e (geçmiş zaman) çevir',o:{mode:'perf'}}
 ];
 function labTrans(tk){
-  tk=tk||rnd(TRANS);const fr=rnd(FRAMES.filter(f=>tk.k!=='neg'||f.k!=='time'));
+  tk=tk||rnd(TRANS);const fr=rnd(FRAMES.filter(f=>(tk.k!=='neg'||f.k!=='time')&&(tk.k!=='perf'||!f.noPerf)&&(tk.k!=='time'||!f.noTime)));
   const sj=rnd(SUBJ.filter(s=>tk.k!=='q'||(s[0]!=='ich'&&s[0]!=='wir')));
-  const time=fr.k==='time'?rnd(fr.time):tk.k==='time'?rnd(TIMES):null;
+  const tmode=tk.o.mode||'pres';const time=fr.k==='time'?rnd(fr.time.filter(t=>timeFits(t,tmode))):tk.k==='time'?rnd(TIMES):null;
   /* önce hedef cümle, sonra aynı isimlerle düz (şimdiki zaman, olumlu) taban cümle */
   const tgt=genSentence(Object.assign({fr,subj:sj,mode:'pres',time,timeFront:false,neg:false,q:false},tk.o));
   const base=withNPs(tgt,{fr,subj:sj,mode:'pres',time,timeFront:false,neg:false,q:false});
@@ -6007,7 +6045,7 @@ EXTRA_RENDER.labCase=e=>({b:`<div class="qtitle">Boşluğa hangisi gelir?</div><
   <div class="muted" style="font-weight:700;margin-bottom:18px">${esc(e.np.n)} = ${esc(e.np.tr)}</div><div class="opts">${e.options.map((o,i)=>`<button class="opt" id="o${i}" onclick="sel(${i},0)"><span class="k">${i+1}</span><span>${esc(o)}</span></button>`).join('')}</div>`});
 EXTRA_ANSWER.labCase=(e,ok)=>{
   const g=e.np.g,k=e.np.kind;const chosen=L&&L.ans!=null?e.options[L.ans]:null;const w=!ok&&chosen&&e.why[chosen];
-  const row=k==='def'||k==='ein'||k==='mein'||k==='dein'||k==='unser'?[0,1,2].map(c=>`<span class="${c===e.np.c?'on':''}">${CASE_TR[c].slice(0,3)}. ${det(k,g,c)}</span>`).join(''):'';
+  const row=['def','ein','mein','dein','unser','sein','ihr','Ihr'].includes(k)?[0,1,2].map(c=>`<span class="${c===e.np.c?'on':''}">${CASE_TR[c].slice(0,3)}. ${det(k,g,c)}</span>`).join(''):'';
   return `<div class="ans"><button onclick="speak(${jsq(e.s.text)})">🔊</button><span>${esc(e.s.text)}</span></div>${w?`<div class="note">💡 ${esc(w.why)}</div>`:`<div class="tr">${esc(govReason(e.np))}</div>`}${row&&e.np.gov.t!=='wo'&&e.np.gov.t!=='wohin'?`<div class="ctab">${esc(e.np.n)} (${G_TR[g]}): ${row}</div>`:''}`;
 };
 (function(){const st=document.createElement('style');st.textContent=`
@@ -6059,7 +6097,7 @@ function labScreen(){
    PHRASES — kalıp ifadeler (Redemittel). Satır: konu | durum (Türkçe) | Almanca | Türkçe | not (isteğe bağlı)
    FIXES  — Türkçe konuşanların tipik A1 hataları. Satır: kategori | yanlış cümle | doğru cümle | neden
             kategori: art · case · verb · order · prep · vocab · spell · gram (core.js teşhis kategorileri)
-   Kendi içeriğini eklemek için uygulamadaki "📦 İçerik paketleri" ekranını kullan (aynı alanlar, JSON). */
+   Yeni öğeler data/chunks2.js gibi ayrı dosyalarda listelerin SONUNA eklenir (kimlikler sıraya bağlı). */
 const CHUNK_SRC=`
 tanışma|Kendini tanıtıyorsun.|Ich heiße Emir.|Benim adım Emir.|
 tanışma|Karşındakine nereli olduğunu soruyorsun (resmî).|Woher kommen Sie?|Nerelisiniz?|
@@ -6185,6 +6223,94 @@ spell|Wir sehen uns Morgen.|Wir sehen uns morgen.|morgen (yarın) zarftır, kü�
 const PHRASES=CHUNK_SRC.trim().split('\n').map((l,i)=>{const [k,s,de,tr,n]=l.split('|').map(x=>x.trim());return{id:'ck'+i,k,s,de,tr,n:n||''};});
 const FIXES=FIX_SRC.trim().split('\n').map((l,i)=>{const [cat,bad,good,why]=l.split('|').map(x=>x.trim());return{id:'fx'+i,cat,bad,good,why};});
 
+/* ===================== İçerik genişletme (de), 2. kısım =====================
+   Aynı satır biçimleri (bkz. data/chunks.js başı). Öğeler listelerin SONUNA eklenir: kayıt kimlikleri sıraya bağlı. */
+{const CHUNK_SRC2=`
+telefon|Telefonu açıp adını söylüyorsun.|Hallo, hier ist Emir.|Alo, ben Emir.|Telefonda "Ich bin Emir" yerine "Hier ist Emir" denir.
+telefon|Aradığın kişiyle konuşmak istiyorsun.|Kann ich bitte mit Frau Weber sprechen?|Bayan Weber ile konuşabilir miyim lütfen?|sprechen mit + Dativ.
+telefon|Karşı tarafı anlamadın.|Können Sie das bitte wiederholen?|Bunu tekrar edebilir misiniz lütfen?|
+telefon|Karşındakinden daha yavaş konuşmasını istiyorsun.|Bitte sprechen Sie langsamer.|Lütfen daha yavaş konuşun.|
+telefon|Daha sonra tekrar arayacağını söylüyorsun.|Ich rufe später noch einmal an.|Sonra tekrar ararım.|anrufen ayrılabilen fiil: ich rufe … an.
+telefon|Telefon numarasını soruyorsun.|Wie ist Ihre Telefonnummer?|Telefon numaranız nedir?|
+doktor|Doktorda nereni ağrıdığını söylüyorsun.|Ich habe Kopfschmerzen.|Başım ağrıyor.|Ağrılar çoğul: Kopfschmerzen, Bauchschmerzen.
+doktor|Hasta olduğunu söylüyorsun.|Ich bin krank.|Hastayım.|
+doktor|Ateşin olduğunu söylüyorsun.|Ich habe Fieber.|Ateşim var.|
+doktor|Randevu almak istiyorsun.|Ich brauche einen Termin, bitte.|Bir randevuya ihtiyacım var lütfen.|der Termin → Akk.: einen Termin.
+doktor|Ne zamandan beri hasta olduğunu söylüyorsun.|Seit drei Tagen.|Üç gündür.|seit + Dativ: seit drei Tagen.
+doktor|Eczanede ağrı kesici istiyorsun.|Ich hätte gern Tabletten gegen Kopfschmerzen.|Baş ağrısı için hap istiyorum.|gegen + Akkusativ.
+doktor|Arkadaşına geçmiş olsun diyorsun.|Gute Besserung!|Geçmiş olsun!|
+ev|Evinin nerede olduğunu söylüyorsun.|Meine Wohnung ist im Zentrum.|Dairem merkezde.|in + dem = im.
+ev|Kaç odası olduğunu söylüyorsun.|Die Wohnung hat zwei Zimmer.|Dairenin iki odası var.|
+ev|Kiranın ne kadar olduğunu soruyorsun.|Wie hoch ist die Miete?|Kira ne kadar?|
+ev|Dairenin sıcak giderlerle birlikte mi olduğunu soruyorsun.|Ist die Miete warm oder kalt?|Kira (ısınma dahil) sıcak mı, soğuk mu?|Warmmiete = ısınma ve giderler dahil kira.
+ev|Daireyi görmek istediğini söylüyorsun.|Kann ich die Wohnung besichtigen?|Daireyi görebilir miyim?|
+ev|Bir şeyin bozuk olduğunu söylüyorsun.|Die Heizung ist kaputt.|Kalorifer bozuk.|
+iş|Mesleğini söylüyorsun.|Ich bin Ingenieur von Beruf.|Mesleğim mühendislik.|Meslekten önce artikel yok.
+iş|Nerede çalıştığını söylüyorsun.|Ich arbeite bei einer Firma in Köln.|Köln'de bir firmada çalışıyorum.|Bir şirkette: bei + Dativ.
+iş|Karşındakine ne iş yaptığını soruyorsun.|Was sind Sie von Beruf?|Mesleğiniz ne?|
+iş|Bugün çalışmadığını söylüyorsun.|Heute habe ich frei.|Bugün izinliyim.|
+iş|Bir toplantıda olduğunu söylüyorsun.|Ich bin gerade in einer Besprechung.|Şu an bir toplantıdayım.|
+otel|Otelde oda ayırtmak istiyorsun.|Ich möchte ein Zimmer reservieren.|Bir oda ayırtmak istiyorum.|
+otel|Kaç gece kalacağını söylüyorsun.|Für zwei Nächte, bitte.|İki gece için lütfen.|für + Akkusativ.
+otel|Kahvaltının dahil olup olmadığını soruyorsun.|Ist das Frühstück inklusive?|Kahvaltı dahil mi?|
+otel|Kahvaltının saat kaçta olduğunu soruyorsun.|Wann gibt es Frühstück?|Kahvaltı ne zaman?|es gibt = var.
+otel|Odanın anahtarını istiyorsun.|Den Schlüssel für Zimmer 12, bitte.|12 numaralı odanın anahtarı lütfen.|der Schlüssel → Akk.: den Schlüssel.
+restoran|Masa için kaç kişi olduğunuzu söylüyorsun.|Einen Tisch für zwei Personen, bitte.|İki kişilik bir masa lütfen.|
+restoran|Menüyü istiyorsun.|Die Speisekarte, bitte.|Menü lütfen.|
+restoran|Ne tavsiye ettiğini soruyorsun.|Was können Sie empfehlen?|Ne tavsiye edebilirsiniz?|
+restoran|Yemeğin çok lezzetli olduğunu söylüyorsun.|Das schmeckt sehr gut.|Bu çok lezzetli.|
+restoran|Ayrı ayrı ödemek istiyorsunuz.|Getrennt, bitte.|Ayrı ayrı lütfen.|Birlikte ödemek: Zusammen, bitte.
+restoran|Et yemediğini söylüyorsun.|Ich esse kein Fleisch.|Et yemem.|İsmi olumsuzlarken kein: kein Fleisch.
+tren|Tren biletinin fiyatını soruyorsun.|Was kostet eine Fahrkarte nach Hamburg?|Hamburg'a bir bilet ne kadar?|Şehre gitmek: nach Hamburg.
+tren|Trenin hangi perondan kalktığını soruyorsun.|Von welchem Gleis fährt der Zug?|Tren hangi perondan kalkıyor?|von + Dativ: von welchem Gleis.
+tren|Aktarma yapman gerekip gerekmediğini soruyorsun.|Muss ich umsteigen?|Aktarma yapmam gerekiyor mu?|
+tren|Trenin gecikmeli olduğunu söylüyorsun.|Der Zug hat Verspätung.|Tren rötarlı.|
+tren|Gidiş-dönüş bilet istiyorsun.|Hin und zurück, bitte.|Gidiş-dönüş lütfen.|
+hava|Havanın nasıl olduğunu soruyorsun.|Wie ist das Wetter heute?|Bugün hava nasıl?|
+hava|Yağmur yağdığını söylüyorsun.|Es regnet.|Yağmur yağıyor.|Hava olaylarında özne es: es regnet, es schneit.
+hava|Havanın sıcak olduğunu söylüyorsun.|Es ist heute sehr warm.|Bugün hava çok sıcak.|
+hava|Üşüdüğünü söylüyorsun.|Mir ist kalt.|Üşüyorum.|"Ich bin kalt" değil: Mir ist kalt (Dativ).
+hobi|Boş zamanında ne yaptığını söylüyorsun.|In meiner Freizeit lese ich gern.|Boş zamanımda okumayı severim.|Zaman başta → fiil 2. sırada: lese ich.
+hobi|Bir şeyi sevdiğini söylüyorsun.|Ich spiele gern Fußball.|Futbol oynamayı severim.|Sevmek: fiil + gern.
+hobi|Karşındakine hobisini soruyorsun.|Was sind deine Hobbys?|Hobilerin neler?|`;
+ const base=PHRASES.length;CHUNK_SRC2.trim().split('\n').forEach((l,i)=>{const [k,s,de,tr,n]=l.split('|').map(x=>x.trim());PHRASES.push({id:'ck'+(base+i),k,s,de,tr,n:n||''});});}
+
+{const FIX_SRC2=`
+verb|Ich bin 20 Jahre.|Ich bin 20 Jahre alt.|Yaş söylenirken "alt" eklenir: Ich bin 20 Jahre alt.
+verb|Ich habe 20 Jahre alt.|Ich bin 20 Jahre alt.|Yaş "sein" ile söylenir, "haben" ile değil.
+verb|Du kommst aus der Türkei?|Kommst du aus der Türkei?|Evet/hayır sorusunda fiil başa gelir.
+verb|Er haben einen Hund.|Er hat einen Hund.|haben: er/sie/es hat.
+verb|Ich bin Hunger.|Ich habe Hunger.|Acıkmak: Hunger haben.
+verb|Wir sind Durst.|Wir haben Durst.|Susamak: Durst haben.
+order|Mir ist kalt nicht.|Mir ist nicht kalt.|nicht genellikle sıfatın önüne gelir: nicht kalt.
+verb|Ich kann nicht kommen morgen.|Ich kann morgen nicht kommen.|Modal fiilde mastar cümlenin sonuna gider.
+order|Morgen ich gehe ins Kino.|Morgen gehe ich ins Kino.|Cümle zamanla başlarsa fiil 2. sırada, özne fiilden sonra.
+order|Heute ich arbeite nicht.|Heute arbeite ich nicht.|Fiil her zaman 2. sırada: Heute arbeite ich.
+order|Ich rufe an dich morgen.|Ich rufe dich morgen an.|Ayrılabilen fiilin öneki (an) cümlenin sonuna gider.
+order|Ich stehe auf um sieben Uhr.|Ich stehe um sieben Uhr auf.|aufstehen: auf cümlenin sonuna gider.
+order|Wo du wohnst?|Wo wohnst du?|Soru kelimesinden sonra önce fiil, sonra özne.
+case|Ich gebe der Frau ein Blume.|Ich gebe der Frau eine Blume.|Blume dişil: eine Blume.
+case|Ich helfe dich.|Ich helfe dir.|helfen Dativ ister: dir.
+case|Das gefällt ich.|Das gefällt mir.|gefallen Dativ ister: mir.
+case|Ich fahre mit der Bus.|Ich fahre mit dem Bus.|mit + Dativ; der Bus → dem Bus.
+case|Wir wohnen in einem Wohnung.|Wir wohnen in einer Wohnung.|Wohnung dişil; in + Dativ (wo?) → in einer Wohnung.
+case|Ich habe kein Auto nicht.|Ich habe kein Auto.|kein zaten olumsuzdur; ayrıca nicht kullanılmaz.
+prep|Ich wohne in Türkei.|Ich wohne in der Türkei.|die Türkei artikelle kullanılır: in der Türkei.
+prep|Ich fahre zu Berlin.|Ich fahre nach Berlin.|Şehir ve ülkelere gitmek: nach Berlin.
+prep|Ich gehe nach Hause zu.|Ich gehe nach Hause.|Eve gitmek: nach Hause. Evde olmak: zu Hause.
+prep|Ich bin in Hause.|Ich bin zu Hause.|Evde: zu Hause.
+prep|Ich lerne Deutsch seit zwei Jahre.|Ich lerne seit zwei Jahren Deutsch.|seit + Dativ: zwei Jahren (çoğul Dativ -n).
+prep|Wir fahren mit dem Zug in Montag.|Wir fahren am Montag mit dem Zug.|Günlerle am; zaman ifadesi genellikle önce gelir.
+vocab|Ich bin kalt.|Mir ist kalt.|Üşümek: Mir ist kalt. "Ich bin kalt" = Ben soğuk biriyim.
+vocab|Ich habe Kopf Schmerzen.|Ich habe Kopfschmerzen.|Birleşik isimler bitişik yazılır: Kopfschmerzen.
+vocab|Ich spiele gern Gitarre spielen.|Ich spiele gern Gitarre.|Fiil bir kez kullanılır: spiele … gern.
+vocab|Kannst du mir das Buch leihen geben?|Kannst du mir das Buch leihen?|leihen tek başına "ödünç vermek" demektir.
+spell|Ich esse gern brot.|Ich esse gern Brot.|İsimler büyük harfle: das Brot.
+spell|Das ist mein freund.|Das ist mein Freund.|İsimler büyük harfle: der Freund.
+spell|Ich mochte bitte zahlen.|Ich möchte bitte zahlen.|möchte (istiyorum) umlautlu yazılır.
+spell|Wir sind mude.|Wir sind müde.|müde umlautlu yazılır.`;
+ const base=FIXES.length;FIX_SRC2.trim().split('\n').forEach((l,i)=>{const [cat,bad,good,why]=l.split('|').map(x=>x.trim());FIXES.push({id:'fx'+(base+i),cat,bad,good,why});});}
+
 /* ===================== Modül 3 (de): kalıp ifadeler + hata avı =====================
    Veri: data/chunks.js (PHRASES, FIXES) + kullanıcı paketleri (packs.js).
    Kalıp: durum → doğru ifadeyi seç (ckPick) · dinle → hangi durumda söylenir (ckListen) · kelimelerden diz (ckBuild)
@@ -6233,7 +6359,9 @@ EXTRA_CHECK.ckBuild=e=>{
   return{ok,note,given:g.join(' ')};
 };
 EXTRA_ANSWER.ckBuild=e=>ckAns(e.c);
-const ckN=n=>{const its=boxPick(PHRASES,x=>x.id,n);return its.map(c=>{const b=boxGet(c.id).b;return b>=2?(Math.random()<0.5?ckBuild(c):ckListen(c)):b===1?(Math.random()<0.5?ckListen(c):ckBuild(c)):ckPick(c);});};
+/* kutu seviyesine göre: yeni → seç, sonra dinle/kur */
+const ckFor=c=>{const b=boxGet(c.id).b;return b>=2?(Math.random()<0.5?ckBuild(c):ckListen(c)):b===1?(Math.random()<0.5?ckListen(c):ckBuild(c)):ckPick(c);};
+const ckN=n=>boxPick(PHRASES,x=>x.id,n).map(ckFor);
 
 /* ---------- hata avı ---------- */
 const fxClean=w=>w.replace(/[.,!?„“"]/g,'');
@@ -6480,10 +6608,11 @@ function pkTemplate(){
 /* ---------- ekranlara bağla + yedeğe dahil et ---------- */
 {const _pHP=practiceHTML;practiceHTML=function(){
   if(PSUB==='packs')return pkScreen();const h=_pHP();
-  if(PSUB==='lab'){const n=Object.keys(pkAll()).length;return h+`<div class="card"><h3>📦 Kendi içeriğin</h3><p style="margin:0 0 8px">${n?n+' paket yüklü.':'JSON paketiyle kendi içeriğini ekleyebilirsin.'}</p><button class="btn ghost" onclick="PSUB='packs';render()">İçerik paketleri</button></div>`;}
+  /* içerik uygulamayla geliyor: kart yalnız daha önce paket yüklenmişse görünür */
+  if(PSUB==='lab'){const n=Object.keys(pkAll()).length;if(!n)return h;return h+`<div class="card"><h3>📦 Kendi içeriğin</h3><p style="margin:0 0 8px">${n?n+' paket yüklü.':'JSON paketiyle kendi içeriğini ekleyebilirsin.'}</p><button class="btn ghost" onclick="PSUB='packs';render()">İçerik paketleri</button></div>`;}
   return h;
 };}
-{const _meP=meHTML;meHTML=function(){return _meP().replace('<button class="btn ghost" onclick="snapScreen()">',`<button class="btn ghost" onclick="TAB='practice';PSUB='packs';render()">📦 İçerik paketleri (${Object.keys(pkAll()).length})</button><button class="btn ghost" onclick="snapScreen()">`);};}
+{const _meP=meHTML;meHTML=function(){if(!Object.keys(pkAll()).length)return _meP();return _meP().replace('<button class="btn ghost" onclick="snapScreen()">',`<button class="btn ghost" onclick="TAB='practice';PSUB='packs';render()">📦 İçerik paketleri (${Object.keys(pkAll()).length})</button><button class="btn ghost" onclick="snapScreen()">`);};}
 {const _envP=envelope;envelope=function(){const e=_envP();const a=pkAll();if(Object.keys(a).length)e.packs=a;return e;};}
 /* yedek yüklenince: yedekteki paketlerden burada olmayanları yeniden doğrulayıp ekle (mevcutları silmez) */
 {const _ciaP=coreImportApply;coreImportApply=function(){
@@ -6494,6 +6623,41 @@ function pkTemplate(){
     if(r.err||!r.n)continue;all[r.meta.id]={title:r.meta.title,added:pk.added||Date.now(),counts:r.counts,data:r.data};pkApply(r.meta.id,r.data);added++;}
   if(added&&pkStore(all))toast(`📦 Yedekten ${added} içerik paketi de geldi`,2800);
 };}
+
+/* ===================== Laboratuvarı günlük tekrara bağlama =====================
+   Kalıp, hata avı, Build a Sentence, okuma soruları, paraphrase, üslup ve eşdizim öğeleri kendi kutularında
+   (S.lab.box ve İngilizce'de S.lab.en.items) planlanır. Burada zamanı gelenler toplanır:
+   🔁 sayacına (engine dueTotal) ve tekrar oturumuna / yol tekrar derslerine (labDueEx) girer.
+   Her kayıt: store hangi kutu, find(id) öğeyi bulur (yoksa null), ex(öğe,id) alıştırmayı kurar. */
+const LAB_DUE=[];
+{
+  const def=n=>{try{return typeof (0,eval)(n)!=='undefined';}catch(e){return false;}};
+  const byId=list=>id=>list.find(x=>x.id===id)||null;
+  if(def('PHRASES')&&def('ckFor'))LAB_DUE.push({store:'box',find:byId(PHRASES),ex:c=>ckFor(c)});
+  if(def('FIXES')&&def('fxEx'))LAB_DUE.push({store:'box',find:byId(FIXES),ex:f=>fxEx(f)});
+  if(def('BUILDS')&&def('bsBuild'))LAB_DUE.push({store:'box',find:byId(BUILDS),ex:it=>bsBuild(it)});
+  if(def('rdQ')){
+    const P=id=>{const m=/^(.*):(\d+)$/.exec(id);if(!m)return null;const T=(def('PASSAGES')?PASSAGES:[]).concat(def('DAILY')?DAILY:[]).find(x=>x.id===m[1]);return T&&T.qs[+m[2]]?[T,+m[2]]:null;};
+    LAB_DUE.push({store:'en',find:P,ex:([T,i])=>rdQ(T,i)});
+  }
+  if(def('PARA')&&def('paraWrite'))LAB_DUE.push({store:'en',find:byId(PARA),ex:(it,id)=>{const x=((S.lab.en||{}).items||{})[id]||{b:0};return x.b>=2&&Math.random()<0.7?paraWrite(it):paraPick(it);}});
+  const idx=(list,pre)=>id=>{const i=list.findIndex((x,j)=>(x.id||pre+j)===id);return i<0?null:i;};
+  if(def('REG')&&def('regPick'))LAB_DUE.push({store:'en',find:idx(REG,'rg'),ex:i=>regPick(i)});
+  if(def('COLL')&&def('colPick'))LAB_DUE.push({store:'en',find:idx(COLL,'cl'),ex:i=>colPick(i)});
+}
+/* zamanı gelmiş ve tanınan öğeler: [kayıt, öğe, id], önce düşük kutu, sonra en eski */
+function labDueList(){
+  const D=S.lab||{},now=Date.now(),r=[];
+  const stores={box:D.box||{},en:(D.en||{}).items||{}};
+  for(const st in stores)for(const id in stores[st]){const x=stores[st][id];if(!x||!x.n||x.due>now)continue;
+    for(const m of LAB_DUE){if(m.store!==st)continue;const it=m.find(id);if(it!=null){r.push([m,it,id,x]);break;}}}
+  return r.sort((a,b)=>a[3].b-b[3].b||a[3].due-b[3].due);
+}
+function labDueN(){return labDueList().length;}
+function labDueEx(n){
+  const r=[];for(const [m,it,id] of labDueList()){if(r.length>=n)break;try{const e=m.ex(it,id);if(e)r.push(e);}catch(err){}}
+  return r;
+}
 
 /* ===================== Ünite yolu v2 (Duolingo tarzı) =====================
    Her ünite: Kelimeler 1..n → Bağlamda → Dilbilgisi → Cümleler → Dinleme → Hikâye
@@ -6573,6 +6737,8 @@ function pathReviewSession(n){
   const q=variedSession(items);const usage={};q.forEach(e=>usage[e.type]=(usage[e.type]||0)+1);
   enforceQuota(q,4,2,{},usage);
   const W=mine.filter(x=>x.kind==='w');if(W.length>=5)q.splice(Math.floor(q.length/2),0,mkPairs(pick(W,5),'listenMatch'));
+  /* laboratuvarda zamanı gelen en fazla 2 öğe */
+  if(typeof labDueEx==='function')labDueEx(2).forEach(e=>q.splice(2+Math.floor(Math.random()*Math.max(1,q.length-2)),0,e));
   return q;
 }
 
@@ -6637,6 +6803,10 @@ tapNode=function(key){
 };
 
 if(!L&&!STORY&&TAB==='home'){render();scrollCur();}
+
+/* bütün modüller yüklendi: ilk ekran engine sonunda, sarmalayıcılardan önce çizilmişti; şimdi tam hâliyle yeniden çiz */
+try{if(!L&&!STORY&&TAB==="home"){render();scrollCur();}}catch(e){console.warn("ilk çizim",e);}
+window.__BUILD_OK=1;/* test: betiğin sonuna kadar çalıştı */
 </script>
 </body>
 </html>
