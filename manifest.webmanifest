@@ -1,7 +1,7 @@
 {
  "name": "Emirs Weg – Almanca",
  "short_name": "Emirs Weg",
- "description": "Emir'e özel, offline çalışan Almanca A1 kursu",
+ "description": "Emir'e özel Almanca A1 kursu",
  "start_url": "./index.html",
  "scope": "./",
  "display": "standalone",
